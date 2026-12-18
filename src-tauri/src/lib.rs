@@ -49,6 +49,9 @@ pub fn is_korean_locale() -> bool {
 pub fn run() {
     tauri::Builder::default()
         .manage(commands::DockRuntimeState::default())
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            commands::activate_main_window_native(app);
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(

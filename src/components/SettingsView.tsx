@@ -11,6 +11,7 @@ import {
   Check,
   ExternalLink,
   FolderOpen,
+  GripVertical,
   Image as ImageIcon,
   Layout,
   Palette,
@@ -51,6 +52,8 @@ export function SettingsView() {
   const [showUnsavedModal, setShowUnsavedModal] = useState(false);
   const [showSponsorModal, setShowSponsorModal] = useState(false);
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
   const PAYPAL_URL =
     "https://www.paypal.com/paypalme/tech1010?locale.x=ko_KR&country.x=KR";
@@ -235,13 +238,27 @@ export function SettingsView() {
     await updateConfig({ apps });
   };
 
-  const handleMoveApp = async (index: number, delta: -1 | 1) => {
+  const handleMoveApp = (index: number, delta: -1 | 1) => {
     const target = index + delta;
     if (target < 0 || target >= config.apps.length) return;
     const apps = [...config.apps];
     const [item] = apps.splice(index, 1);
     apps.splice(target, 0, item);
-    await updateConfig({ apps });
+    updateConfig({ apps });
+  };
+
+  const handleReorderDrop = (targetIndex: number) => {
+    if (dragIndex === null || dragIndex === targetIndex) {
+      setDragIndex(null);
+      setDragOverIndex(null);
+      return;
+    }
+    const apps = [...config.apps];
+    const [moved] = apps.splice(dragIndex, 1);
+    apps.splice(targetIndex, 0, moved);
+    setDragIndex(null);
+    setDragOverIndex(null);
+    updateConfig({ apps });
   };
 
   const handleRemoveApp = async (id: string) => {
@@ -714,14 +731,52 @@ export function SettingsView() {
                 {config.apps.map((app, index) => (
                   <div
                     key={app.id}
-                    className="p-2.5 rounded-xl bg-zinc-900/90 border border-white/10 flex items-center gap-3"
+                    draggable
+                    onDragStart={(e) => {
+                      setDragIndex(index);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", app.id);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (dragOverIndex !== index) {
+                        setDragOverIndex(index);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverIndex === index) {
+                        setDragOverIndex(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleReorderDrop(index);
+                    }}
+                    onDragEnd={() => {
+                      setDragIndex(null);
+                      setDragOverIndex(null);
+                    }}
+                    className={`p-2.5 rounded-xl border flex items-center gap-2.5 transition-all ${
+                      dragIndex === index
+                        ? "opacity-50 bg-zinc-900 border-sky-400/50"
+                        : dragOverIndex === index
+                        ? "bg-sky-500/10 border-sky-400"
+                        : "bg-zinc-900/90 border-white/10"
+                    }`}
                   >
+                    <TooltipIcon title={t.reorderApp} desc={t.reorderAppDesc}>
+                      <div className="p-1 text-zinc-500 hover:text-zinc-300 cursor-grab active:cursor-grabbing shrink-0">
+                        <GripVertical size={14} />
+                      </div>
+                    </TooltipIcon>
                     <div className="w-10 h-10 rounded-lg bg-zinc-800 flex items-center justify-center shrink-0 overflow-hidden">
                       {app.iconDataUrl ? (
                         <img
                           src={app.iconDataUrl}
                           alt={app.name}
-                          className="w-9 h-9 object-contain"
+                          draggable={false}
+                          className="w-9 h-9 object-contain pointer-events-none"
                         />
                       ) : (
                         <AppWindow size={20} className="text-zinc-400" />
@@ -732,6 +787,7 @@ export function SettingsView() {
                         type="text"
                         value={app.name}
                         onChange={(e) => handleRenameApp(app.id, e.target.value)}
+                        onMouseDown={(e) => e.stopPropagation()}
                         className="w-full bg-transparent text-xs font-medium text-zinc-100 focus:outline-none focus:bg-white/5 rounded px-1 py-0.5"
                       />
                       <p
@@ -741,53 +797,61 @@ export function SettingsView() {
                         {app.path}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        title={t.moveUp}
-                        disabled={index === 0}
-                        onClick={() => handleMoveApp(index, -1)}
-                        className="p-1.5 rounded-md hover:bg-white/10 text-zinc-400 disabled:opacity-30 cursor-pointer"
-                      >
-                        <ArrowUp size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        title={t.moveDown}
-                        disabled={index === config.apps.length - 1}
-                        onClick={() => handleMoveApp(index, 1)}
-                        className="p-1.5 rounded-md hover:bg-white/10 text-zinc-400 disabled:opacity-30 cursor-pointer"
-                      >
-                        <ArrowDown size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        title={t.customIcon}
-                        onClick={() => handleChangeIcon(app)}
-                        className="p-1.5 rounded-md hover:bg-white/10 text-zinc-400 hover:text-zinc-200 cursor-pointer"
-                      >
-                        <ImageIcon size={13} />
-                      </button>
-                      <button
-                        type="button"
+                    <div className="flex items-center gap-1 shrink-0">
+                      <TooltipIcon title={t.moveUp} desc={t.moveUpDesc}>
+                        <button
+                          type="button"
+                          disabled={index === 0}
+                          onClick={() => handleMoveApp(index, -1)}
+                          className="p-1.5 rounded-md hover:bg-white/10 text-zinc-400 disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowUp size={13} />
+                        </button>
+                      </TooltipIcon>
+                      <TooltipIcon title={t.moveDown} desc={t.moveDownDesc}>
+                        <button
+                          type="button"
+                          disabled={index === config.apps.length - 1}
+                          onClick={() => handleMoveApp(index, 1)}
+                          className="p-1.5 rounded-md hover:bg-white/10 text-zinc-400 disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowDown size={13} />
+                        </button>
+                      </TooltipIcon>
+                      <TooltipIcon title={t.customIcon} desc={t.customIconDesc}>
+                        <button
+                          type="button"
+                          onClick={() => handleChangeIcon(app)}
+                          className="p-1.5 rounded-md hover:bg-white/10 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                        >
+                          <ImageIcon size={13} />
+                        </button>
+                      </TooltipIcon>
+                      <TooltipIcon
                         title={t.revealInFolder}
-                        onClick={() =>
-                          invoke("reveal_in_folder", { path: app.path }).catch(
-                            console.error
-                          )
-                        }
-                        className="p-1.5 rounded-md hover:bg-white/10 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                        desc={t.revealInFolderDesc}
                       >
-                        <FolderOpen size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        title={t.remove}
-                        onClick={() => handleRemoveApp(app.id)}
-                        className="p-1.5 rounded-md hover:bg-red-500/20 text-zinc-400 hover:text-red-400 cursor-pointer"
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            invoke("reveal_in_folder", { path: app.path }).catch(
+                              console.error
+                            )
+                          }
+                          className="p-1.5 rounded-md hover:bg-white/10 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                        >
+                          <FolderOpen size={13} />
+                        </button>
+                      </TooltipIcon>
+                      <TooltipIcon title={t.remove} desc={t.removeDesc} alignRight>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveApp(app.id)}
+                          className="p-1.5 rounded-md hover:bg-red-500/20 text-zinc-400 hover:text-red-400 cursor-pointer"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </TooltipIcon>
                     </div>
                   </div>
                 ))}
@@ -1000,6 +1064,36 @@ export function SettingsView() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function TooltipIcon({
+  title,
+  desc,
+  alignRight,
+  children,
+}: {
+  title: string;
+  desc: string;
+  alignRight?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="relative group/tip inline-flex items-center">
+      {children}
+      <div
+        className={`pointer-events-none opacity-0 group-hover/tip:opacity-100 transition-opacity duration-150 absolute bottom-full mb-1.5 z-50 w-max max-w-[200px] px-2.5 py-1.5 rounded-lg bg-zinc-950/95 border border-white/15 shadow-xl text-left ${
+          alignRight ? "right-0" : "left-1/2 -translate-x-1/2"
+        }`}
+      >
+        <div className="text-[11px] font-semibold text-zinc-100 leading-tight">
+          {title}
+        </div>
+        <div className="text-[10px] text-zinc-400 leading-snug mt-0.5">
+          {desc}
+        </div>
+      </div>
     </div>
   );
 }

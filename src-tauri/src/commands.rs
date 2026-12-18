@@ -26,12 +26,12 @@ fn config_file_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("config.json"))
 }
 
-fn hydrate_icons(app: &AppHandle, config: &mut DockConfig) {
+fn hydrate_icons(app: &AppHandle, config: &mut DockConfig, extract_missing: bool) {
     for item in &mut config.apps {
         if let Some(ref cache_file) = item.icon_cache_file {
             item.icon_data_url = read_icon_data_url(app, cache_file);
         }
-        if item.icon_data_url.is_none() && Path::new(&item.path).exists() {
+        if extract_missing && item.icon_data_url.is_none() && Path::new(&item.path).exists() {
             if let Some((cache_file, data_url)) = extract_and_cache_icon(app, &item.path) {
                 item.icon_cache_file = Some(cache_file);
                 item.icon_data_url = Some(data_url);
@@ -48,13 +48,23 @@ pub fn load_config_internal(app: &AppHandle) -> DockConfig {
             .unwrap_or_default(),
         _ => DockConfig::default(),
     };
-    hydrate_icons(app, &mut cfg);
+    hydrate_icons(app, &mut cfg, false);
     cfg
 }
 
 #[tauri::command]
 pub fn load_config(app: AppHandle) -> DockConfig {
-    load_config_internal(&app)
+    let cfg = load_config_internal(&app);
+    let missing_exists = cfg.apps.iter().any(|a| a.icon_data_url.is_none());
+    if missing_exists {
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut full = load_config_internal(&app_handle);
+            hydrate_icons(&app_handle, &mut full, true);
+            let _ = app_handle.emit("config-updated", &full);
+        });
+    }
+    cfg
 }
 
 #[tauri::command]
@@ -80,7 +90,7 @@ pub fn save_config(app: AppHandle, mut config: DockConfig) -> Result<(), String>
         let _ = main_win.set_always_on_top(config.always_on_top);
     }
 
-    hydrate_icons(&app, &mut config);
+    hydrate_icons(&app, &mut config, false);
     let _ = app.emit("config-updated", &config);
     Ok(())
 }
