@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -52,8 +59,17 @@ export function SettingsView() {
   const [showUnsavedModal, setShowUnsavedModal] = useState(false);
   const [showSponsorModal, setShowSponsorModal] = useState(false);
   const [showPrivacyModal, setShowPrivacyModal] = useState(false);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [draggingAppId, setDraggingAppId] = useState<string | null>(null);
+  const appsRef = useRef<DockAppItem[]>(DEFAULT_CONFIG.apps);
+  const appItemRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const dragStateRef = useRef<{
+    appId: string;
+    startY: number;
+    lastClientY: number;
+    pointerOffsetInCard: number;
+    translateY: number;
+    active: boolean;
+  } | null>(null);
 
   const PAYPAL_URL =
     "https://www.paypal.com/paypalme/tech1010?locale.x=ko_KR&country.x=KR";
@@ -247,19 +263,132 @@ export function SettingsView() {
     updateConfig({ apps });
   };
 
-  const handleReorderDrop = (targetIndex: number) => {
-    if (dragIndex === null || dragIndex === targetIndex) {
-      setDragIndex(null);
-      setDragOverIndex(null);
-      return;
+  useEffect(() => {
+    appsRef.current = config.apps;
+  }, [config.apps]);
+
+  const syncDraggedCardTransform = useCallback(() => {
+    const state = dragStateRef.current;
+    if (!state || !state.active) return;
+    const el = appItemRefs.current.get(state.appId);
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const baseTop = rect.top - state.translateY;
+    const nextTranslateY =
+      state.lastClientY - state.pointerOffsetInCard - baseTop;
+    state.translateY = nextTranslateY;
+    el.style.transform = `translate3d(0, ${nextTranslateY}px, 0)`;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (draggingAppId) {
+      syncDraggedCardTransform();
     }
-    const apps = [...config.apps];
-    const [moved] = apps.splice(dragIndex, 1);
-    apps.splice(targetIndex, 0, moved);
-    setDragIndex(null);
-    setDragOverIndex(null);
-    updateConfig({ apps });
-  };
+  }, [config.apps, draggingAppId, syncDraggedCardTransform]);
+
+  const handleAppPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>, appId: string) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, button, textarea, select, a")) {
+        return;
+      }
+      const el = appItemRefs.current.get(appId);
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+
+      dragStateRef.current = {
+        appId,
+        startY: e.clientY,
+        lastClientY: e.clientY,
+        pointerOffsetInCard: e.clientY - rect.top,
+        translateY: 0,
+        active: false,
+      };
+    },
+    []
+  );
+
+  useEffect(() => {
+    const finishDrag = () => {
+      const state = dragStateRef.current;
+      if (!state) return;
+      const el = appItemRefs.current.get(state.appId);
+      if (el) {
+        el.style.transform = "";
+      }
+      dragStateRef.current = null;
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      setDraggingAppId(null);
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const state = dragStateRef.current;
+      if (!state) return;
+
+      state.lastClientY = e.clientY;
+
+      if (!state.active) {
+        if (Math.abs(e.clientY - state.startY) < 4) return;
+        state.active = true;
+        document.body.style.userSelect = "none";
+        document.body.style.cursor = "grabbing";
+        setDraggingAppId(state.appId);
+      }
+
+      syncDraggedCardTransform();
+
+      const apps = appsRef.current;
+      const currentIdx = apps.findIndex((a) => a.id === state.appId);
+      if (currentIdx < 0) return;
+
+      let targetIdx = currentIdx;
+      for (let i = 0; i < currentIdx; i += 1) {
+        const el = appItemRefs.current.get(apps[i].id);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (e.clientY < rect.top + rect.height / 2) {
+          targetIdx = i;
+          break;
+        }
+      }
+
+      if (targetIdx === currentIdx) {
+        for (let i = apps.length - 1; i > currentIdx; i -= 1) {
+          const el = appItemRefs.current.get(apps[i].id);
+          if (!el) continue;
+          const rect = el.getBoundingClientRect();
+          if (e.clientY > rect.top + rect.height / 2) {
+            targetIdx = i;
+            break;
+          }
+        }
+      }
+
+      if (targetIdx !== currentIdx) {
+        const nextApps = [...apps];
+        const [moved] = nextApps.splice(currentIdx, 1);
+        nextApps.splice(targetIdx, 0, moved);
+        appsRef.current = nextApps;
+        updateConfig({ apps: nextApps });
+      }
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", finishDrag);
+    window.addEventListener("pointercancel", finishDrag);
+    window.addEventListener("blur", finishDrag);
+
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", finishDrag);
+      window.removeEventListener("pointercancel", finishDrag);
+      window.removeEventListener("blur", finishDrag);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+    };
+  }, [syncDraggedCardTransform, updateConfig]);
 
   const handleRemoveApp = async (id: string) => {
     await updateConfig({ apps: config.apps.filter((a) => a.id !== id) });
@@ -724,44 +853,26 @@ export function SettingsView() {
                 {t.emptyAppsHint}
               </div>
             ) : (
-              <div className="space-y-2">
-                {config.apps.map((app, index) => (
-                  <div
-                    key={app.id}
-                    draggable
-                    onDragStart={(e) => {
-                      setDragIndex(index);
-                      e.dataTransfer.effectAllowed = "move";
-                      e.dataTransfer.setData("text/plain", app.id);
-                    }}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = "move";
-                      if (dragOverIndex !== index) {
-                        setDragOverIndex(index);
-                      }
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverIndex === index) {
-                        setDragOverIndex(null);
-                      }
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      handleReorderDrop(index);
-                    }}
-                    onDragEnd={() => {
-                      setDragIndex(null);
-                      setDragOverIndex(null);
-                    }}
-                    className={`p-2.5 rounded-xl border flex items-center gap-2.5 transition-all ${
-                      dragIndex === index
-                        ? "opacity-50 bg-zinc-900 border-sky-400/50"
-                        : dragOverIndex === index
-                        ? "bg-sky-500/10 border-sky-400"
-                        : "bg-zinc-900/90 border-white/10"
-                    }`}
-                  >
+              <div className="space-y-2 relative">
+                {config.apps.map((app, index) => {
+                  const isDragging = draggingAppId === app.id;
+                  return (
+                    <div
+                      key={app.id}
+                      ref={(el) => {
+                        if (el) {
+                          appItemRefs.current.set(app.id, el);
+                        } else {
+                          appItemRefs.current.delete(app.id);
+                        }
+                      }}
+                      onPointerDown={(e) => handleAppPointerDown(e, app.id)}
+                      className={`p-2.5 rounded-xl border flex items-center gap-2.5 select-none ${
+                        isDragging
+                          ? "relative z-20 bg-zinc-800/95 border-sky-400 shadow-lg shadow-black/50 ring-1 ring-sky-400/40 cursor-grabbing"
+                          : "bg-zinc-900/90 border-white/10 hover:border-white/20 transition-colors cursor-grab"
+                      }`}
+                    >
                     <TooltipIcon title={t.reorderApp} desc={t.reorderAppDesc}>
                       <div className="p-1 text-zinc-500 hover:text-zinc-300 cursor-grab active:cursor-grabbing shrink-0">
                         <GripVertical size={14} />
@@ -850,8 +961,9 @@ export function SettingsView() {
                         </button>
                       </TooltipIcon>
                     </div>
-                  </div>
-                ))}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </Section>
