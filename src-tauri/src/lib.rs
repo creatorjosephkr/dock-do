@@ -31,6 +31,17 @@ pub fn is_korean_locale() -> bool {
             }
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        let lang_id = unsafe { GetUserDefaultUILanguage() };
+        if (lang_id & 0x03FF) == 0x12 {
+            return true;
+        }
+    }
     false
 }
 
