@@ -6,6 +6,8 @@
   <string>독도</string>
   <key>CFBundleName</key>
   <string>독도</string>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>ko</string>
   <key>LSHasLocalizedDisplayName</key>
   <true/>
   <key>CFBundleAllowMixedLocalizations</key>

@@ -41,6 +41,10 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "resources/ko.lproj/InfoPlist.strings": "ko.lproj/InfoPlist.strings",
+      "resources/en.lproj/InfoPlist.strings": "en.lproj/InfoPlist.strings"
+    },
     "macOS": {
       "signingIdentity": "-",
       "dmg": {

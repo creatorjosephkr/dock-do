@@ -17,13 +17,13 @@ jobs:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
-            bundles: dmg
-            artifact_glob: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            bundles: app
+            artifact_glob: src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app
             output_suffix: macOS-ARM.dmg
           - os: macos-latest
             target: x86_64-apple-darwin
-            bundles: dmg
-            artifact_glob: src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+            bundles: app
+            artifact_glob: src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app
             output_suffix: macOS-intel.dmg
           - os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -60,7 +60,20 @@ jobs:
       - name: Build Tauri app
         run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
-      - name: Rename release artifact
+      - name: Package macOS DMG with custom background
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          APP_PATH=$(ls -d ${{ matrix.artifact_glob }} | head -n 1)
+          python3 -m pip install --upgrade dmgbuild
+          mkdir -p release-assets
+          DEST="release-assets/Dock-do-${VERSION}-${{ matrix.output_suffix }}"
+          dmgbuild -s src-tauri/dmg_settings.py -D app="$APP_PATH" "Dock-do" "$DEST"
+          echo "Packaged $DEST"
+
+      - name: Prepare Windows release artifact
+        if: matrix.os == 'windows-latest'
         shell: bash
         run: |
           VERSION=$(node -p "require('./package.json').version")
