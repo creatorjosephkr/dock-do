@@ -398,6 +398,14 @@ pub async fn pick_image_file(app: AppHandle, title: String) -> Result<Option<Str
 }
 
 #[tauri::command]
+pub fn close_settings_window(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.destroy();
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.show();

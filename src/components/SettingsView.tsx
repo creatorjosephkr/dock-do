@@ -185,11 +185,11 @@ export function SettingsView() {
 
   const forceCloseWindow = useCallback(async () => {
     forceClosingRef.current = true;
-    const win = getCurrentWindow();
     try {
-      await win.destroy();
+      await invoke("close_settings_window");
     } catch {
-      await win.close().catch(() => {});
+      const win = getCurrentWindow();
+      await win.destroy().catch(() => win.close().catch(() => {}));
     }
   }, []);
 

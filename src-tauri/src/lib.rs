@@ -86,18 +86,11 @@ pub fn run() {
                         let _ = commands::open_settings_window(app.clone());
                     }
                     "quit" => {
-                        let mut cfg = commands::load_config_internal(app);
-                        if cfg.position_mode == "floating" {
-                            if let Some(win) = app.get_webview_window("main") {
-                                if let Ok(pos) = win.outer_position() {
-                                    let scale = win.scale_factor().unwrap_or(1.0);
-                                    cfg.floating_x = Some(pos.x as f64 / scale);
-                                    cfg.floating_y = Some(pos.y as f64 / scale);
-                                    let _ = commands::save_config(app.clone(), cfg);
-                                }
-                            }
+                        for (_, w) in app.webview_windows() {
+                            let _ = w.destroy();
                         }
                         app.exit(0);
+                        std::process::exit(0);
                     }
                     _ => {}
                 })
@@ -248,6 +241,7 @@ pub fn run() {
             commands::pick_app_files,
             commands::pick_image_file,
             commands::open_settings_window,
+            commands::close_settings_window,
             commands::list_monitors,
             commands::move_dock_to_monitor,
             commands::update_dock_geometry,
