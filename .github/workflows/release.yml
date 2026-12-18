@@ -1,0 +1,85 @@
+name: Release Build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bundles: dmg
+            artifact_glob: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            output_suffix: macOS-ARM.dmg
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            bundles: dmg
+            artifact_glob: src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+            output_suffix: macOS-intel.dmg
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+            artifact_glob: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+            output_suffix: macOS-Windows.exe
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri
+          key: ${{ matrix.target }}
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build Tauri app
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+
+      - name: Rename release artifact
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          SRC=$(ls ${{ matrix.artifact_glob }} | head -n 1)
+          mkdir -p release-assets
+          DEST="release-assets/Dock-do-${VERSION}-${{ matrix.output_suffix }}"
+          cp "$SRC" "$DEST"
+          echo "Prepared $DEST"
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: release-assets/*
+        if: startsWith(github.ref, 'refs/tags/v')
+
+      - name: Upload workflow artifact (manual run)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dock-do-${{ matrix.output_suffix }}
+          path: release-assets/*
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}

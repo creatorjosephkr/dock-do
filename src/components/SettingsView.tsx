@@ -3,11 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   AppWindow,
   ArrowDown,
   ArrowUp,
   Check,
+  ExternalLink,
   FolderOpen,
   Image as ImageIcon,
   Layout,
@@ -16,9 +18,13 @@ import {
   RotateCcw,
   Save,
   Settings2,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
+import sponIcon from "../../spon/spon.svg";
+import kakaobankImg from "../../spon/kakaobank.png";
+import paypalImg from "../../spon/paypal.png";
 import { useStrings } from "../i18n";
 import {
   Alignment,
@@ -43,6 +49,11 @@ export function SettingsView() {
   const [autostartError, setAutostartError] = useState<string | null>(null);
   const [justSaved, setJustSaved] = useState(false);
   const [showUnsavedModal, setShowUnsavedModal] = useState(false);
+  const [showSponsorModal, setShowSponsorModal] = useState(false);
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+
+  const PAYPAL_URL =
+    "https://www.paypal.com/paypalme/tech1010?locale.x=ko_KR&country.x=KR";
 
   const isDirty = useMemo(() => {
     const strip = (c: DockConfig) => ({
@@ -287,11 +298,33 @@ export function SettingsView() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowPrivacyModal(true)}
+            className="px-2 py-1.5 rounded-lg text-[11px] font-medium bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300 border border-white/10 flex items-center gap-1 cursor-pointer transition-colors"
+            title={t.privacyPolicy}
+          >
+            <ShieldCheck size={12} />
+            <span className="whitespace-nowrap">{t.privacyPolicy}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSponsorModal(true)}
+            className="w-7 h-7 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 border border-white/10 flex items-center justify-center cursor-pointer transition-colors"
+            title={t.sponsor}
+            aria-label={t.sponsor}
+          >
+            <img
+              src={sponIcon}
+              alt={t.sponsor}
+              className="w-4 h-4 object-contain pointer-events-none"
+            />
+          </button>
           <button
             type="button"
             onClick={handleSave}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all shadow-sm ${
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition-all shadow-sm ${
               justSaved
                 ? "bg-emerald-500 text-zinc-950"
                 : isDirty
@@ -300,15 +333,17 @@ export function SettingsView() {
             }`}
           >
             {justSaved ? <Check size={13} /> : <Save size={13} />}
-            {justSaved ? t.savedNotice : t.saveSettings}
+            <span className="whitespace-nowrap">
+              {justSaved ? t.savedNotice : t.saveSettings}
+            </span>
           </button>
           <button
             type="button"
             onClick={handleCloseClick}
-            className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-white/15 flex items-center gap-1 cursor-pointer transition-colors"
+            className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-white/15 flex items-center gap-1 cursor-pointer transition-colors"
           >
             <X size={13} />
-            {t.closeWindow}
+            <span className="whitespace-nowrap">{t.closeWindow}</span>
           </button>
         </div>
       </header>
@@ -842,6 +877,124 @@ export function SettingsView() {
                 className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-zinc-950 cursor-pointer"
               >
                 {t.saveAndClose}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Sponsor Modal */}
+      {showSponsorModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4"
+          onClick={() => setShowSponsorModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-zinc-900 border border-white/15 shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <img src={sponIcon} alt={t.sponsor} className="w-5 h-5" />
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  {t.sponsor}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSponsorModal(false)}
+                className="p-1 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-white/10 cursor-pointer"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <p className="text-xs text-zinc-400">{t.sponsorDesc}</p>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-xl bg-zinc-950/80 border border-white/10 p-3 flex flex-col items-center gap-2">
+                <span className="text-xs font-medium text-zinc-200">
+                  {t.kakaobank}
+                </span>
+                <div className="w-36 h-36 rounded-lg bg-white p-1.5 flex items-center justify-center overflow-hidden">
+                  <img
+                    src={kakaobankImg}
+                    alt={t.kakaobank}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-zinc-950/80 border border-white/10 p-3 flex flex-col items-center gap-2">
+                <span className="text-xs font-medium text-zinc-200">
+                  {t.paypal}
+                </span>
+                <div className="w-36 h-36 rounded-lg bg-white p-1.5 flex items-center justify-center overflow-hidden">
+                  <img
+                    src={paypalImg}
+                    alt={t.paypal}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openUrl(PAYPAL_URL).catch(console.error)}
+                  className="w-full mt-0.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-400/30 flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                >
+                  <ExternalLink size={12} />
+                  {t.paypalLinkLabel}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setShowSponsorModal(false)}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-white/10 cursor-pointer"
+              >
+                {t.closeWindow}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Privacy Policy Modal */}
+      {showPrivacyModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-xs p-4"
+          onClick={() => setShowPrivacyModal(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-zinc-900 border border-white/15 shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShieldCheck size={16} className="text-sky-400" />
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  {t.privacyPolicy}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPrivacyModal(false)}
+                className="p-1 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-white/10 cursor-pointer"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              {t.privacyDesc}
+            </p>
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setShowPrivacyModal(false)}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-zinc-950 cursor-pointer"
+              >
+                {t.confirm}
               </button>
             </div>
           </div>
