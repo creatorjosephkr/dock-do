@@ -1,6 +1,7 @@
 import os
+import unicodedata
 
-application = defines.get("app", "Dock-do.app")
+application = defines.get("app", "Dock-do.app").rstrip("/")
 appname = os.path.basename(application)
 
 format = "UDZO"
@@ -23,5 +24,7 @@ text_size = 13
 
 icon_locations = {
     appname: (180, 190),
+    unicodedata.normalize("NFC", appname): (180, 190),
+    unicodedata.normalize("NFD", appname): (180, 190),
     "Applications": (480, 190),
 }
