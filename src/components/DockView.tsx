@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -31,7 +38,11 @@ interface ContextMenuState {
 
 const TOOLTIP_MARGIN_V = 38;
 const TOOLTIP_MARGIN_H = 124;
-const EDGE_PAD = 8;
+const EDGE_PAD = 16;
+const LONG_PRESS_MS = 250;
+const IS_MAC =
+  typeof navigator !== "undefined" &&
+  /mac/i.test(navigator.platform || navigator.userAgent);
 
 export function DockView() {
   const t = useStrings();
@@ -40,10 +51,30 @@ export function DockView() {
   const [hoveredDock, setHoveredDock] = useState(false);
   const [hoveredAppId, setHoveredAppId] = useState<string | null>(null);
   const [isDragOverExternal, setIsDragOverExternal] = useState(false);
-  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [externalDropIndex, setExternalDropIndex] = useState<number | null>(null);
+  const [internalDragAppId, setInternalDragAppId] = useState<string | null>(null);
   const [pathExistsMap, setPathExistsMap] = useState<Record<string, boolean>>({});
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const configRef = useRef<DockConfig>(DEFAULT_CONFIG);
+  const isVerticalRef = useRef(false);
+  const isFreeWindowRef = useRef(false);
+  const appSlotRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const externalDropIndexRef = useRef<number | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const internalDragRef = useRef<{
+    appId: string;
+    startX: number;
+    startY: number;
+    lastClientX: number;
+    lastClientY: number;
+    pointerOffsetX: number;
+    pointerOffsetY: number;
+    translateX: number;
+    translateY: number;
+    active: boolean;
+    changed: boolean;
+    timerId: number | null;
+  } | null>(null);
   const hasRestoredFloatingRef = useRef(false);
   const prevTargetMonitorRef = useRef<string | null | undefined>(undefined);
   const suppressMoveSaveRef = useRef(true);
@@ -58,6 +89,71 @@ export function DockView() {
   const isVertical = orientation === "vertical";
   const isFreeWindow =
     config.positionMode === "floating" && config.floatingOrientation === "free";
+
+  useEffect(() => {
+    isVerticalRef.current = isVertical;
+    isFreeWindowRef.current = isFreeWindow;
+  }, [isVertical, isFreeWindow]);
+
+  const getExternalShiftForIndex = useCallback(
+    (index: number, dropIdx: number | null, iconSize: number): number => {
+      if (dropIdx === null) return 0;
+      const shiftPx = Math.max(8, Math.round(iconSize * 0.22));
+      return index < dropIdx ? -shiftPx : shiftPx;
+    },
+    []
+  );
+
+  const computeExternalDropIndex = useCallback(
+    (position?: { x: number; y: number }): number => {
+      const apps = configRef.current.apps;
+      if (apps.length === 0 || !position) {
+        return apps.length;
+      }
+
+      // macOS wry reports draggingLocation in logical points; Windows reports physical pixels
+      const scale = IS_MAC ? 1 : window.devicePixelRatio || 1;
+      const clientX = position.x / scale;
+      const clientY = position.y / scale;
+      const curDropIdx = externalDropIndexRef.current;
+      const iconSize = configRef.current.iconSize;
+
+      if (isFreeWindowRef.current) {
+        for (let i = 0; i < apps.length; i += 1) {
+          const el = appSlotRefs.current.get(apps[i].id);
+          if (!el) continue;
+          const rect = el.getBoundingClientRect();
+          const appliedShiftX = getExternalShiftForIndex(i, curDropIdx, iconSize) * 0.5;
+          const baseLeft = rect.left - appliedShiftX;
+          if (clientY < rect.top) {
+            return i;
+          }
+          if (clientY <= rect.bottom && clientX < baseLeft + rect.width / 2) {
+            return i;
+          }
+        }
+        return apps.length;
+      }
+
+      const vertical = isVerticalRef.current;
+      for (let i = 0; i < apps.length; i += 1) {
+        const el = appSlotRefs.current.get(apps[i].id);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        const appliedShift = getExternalShiftForIndex(i, curDropIdx, iconSize);
+        const mid = vertical
+          ? rect.top - appliedShift + rect.height / 2
+          : rect.left - appliedShift + rect.width / 2;
+        const cursor = vertical ? clientY : clientX;
+        if (cursor < mid) {
+          return i;
+        }
+      }
+
+      return apps.length;
+    },
+    [getExternalShiftForIndex]
+  );
 
   const checkPaths = useCallback(async (apps: DockAppItem[]) => {
     if (apps.length === 0) {
@@ -205,10 +301,22 @@ export function DockView() {
         const payload = event.payload;
         if (payload.type === "enter" || payload.type === "over") {
           setIsDragOverExternal(true);
+          const nextIdx = computeExternalDropIndex(payload.position);
+          if (externalDropIndexRef.current !== nextIdx) {
+            externalDropIndexRef.current = nextIdx;
+            setExternalDropIndex(nextIdx);
+          }
         } else if (payload.type === "leave") {
           setIsDragOverExternal(false);
+          externalDropIndexRef.current = null;
+          setExternalDropIndex(null);
         } else if (payload.type === "drop") {
+          const dropIdx = payload.position
+            ? computeExternalDropIndex(payload.position)
+            : (externalDropIndexRef.current ?? configRef.current.apps.length);
           setIsDragOverExternal(false);
+          externalDropIndexRef.current = null;
+          setExternalDropIndex(null);
           const paths = payload.paths ?? [];
           if (paths.length === 0) return;
 
@@ -232,7 +340,10 @@ export function DockView() {
           }
 
           if (added.length > 0) {
-            const next = { ...current, apps: [...current.apps, ...added] };
+            const insertAt = Math.max(0, Math.min(dropIdx, current.apps.length));
+            const nextApps = [...current.apps];
+            nextApps.splice(insertAt, 0, ...added);
+            const next = { ...current, apps: nextApps };
             await persistConfig(next);
             checkPaths(next.apps);
           }
@@ -258,7 +369,7 @@ export function DockView() {
       }
       window.removeEventListener("focus", onFocus);
     };
-  }, [checkPaths, persistConfig]);
+  }, [checkPaths, computeExternalDropIndex, persistConfig]);
 
   // Compute exact window & dock dimensions whenever config changes
   const layoutMetrics = useMemo(() => {
@@ -418,6 +529,7 @@ export function DockView() {
   };
 
   const handleLaunchApp = async (app: DockAppItem) => {
+    if (suppressNextClickRef.current) return;
     setContextMenu(null);
     try {
       await invoke("launch_app", { path: app.path });
@@ -471,17 +583,194 @@ export function DockView() {
     }
   };
 
-  const handleReorderDrop = async (targetIdx: number) => {
-    if (draggedIndex === null || draggedIndex === targetIdx) {
-      setDraggedIndex(null);
-      return;
+  const syncInternalDragTransform = useCallback(() => {
+    const state = internalDragRef.current;
+    if (!state || !state.active) return;
+    const el = appSlotRefs.current.get(state.appId);
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const baseLeft = rect.left - state.translateX;
+    const baseTop = rect.top - state.translateY;
+    const nextX = state.lastClientX - state.pointerOffsetX - baseLeft;
+    const nextY = state.lastClientY - state.pointerOffsetY - baseTop;
+    state.translateX = nextX;
+    state.translateY = nextY;
+    el.style.transform = `translate3d(${nextX}px, ${nextY}px, 0) scale(1.12)`;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (internalDragAppId) {
+      syncInternalDragTransform();
     }
-    const items = [...config.apps];
-    const [moved] = items.splice(draggedIndex, 1);
-    items.splice(targetIdx, 0, moved);
-    setDraggedIndex(null);
-    await persistConfig({ ...config, apps: items });
-  };
+  }, [config.apps, internalDragAppId, syncInternalDragTransform]);
+
+  const handleAppPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>, appId: string) => {
+      if (e.button !== 0) return;
+      if (configRef.current.apps.length <= 1) return;
+      const el = appSlotRefs.current.get(appId);
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+
+      if (internalDragRef.current?.timerId !== null && internalDragRef.current?.timerId !== undefined) {
+        window.clearTimeout(internalDragRef.current.timerId);
+      }
+
+      const dragState = {
+        appId,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastClientX: e.clientX,
+        lastClientY: e.clientY,
+        pointerOffsetX: e.clientX - rect.left,
+        pointerOffsetY: e.clientY - rect.top,
+        translateX: 0,
+        translateY: 0,
+        active: false,
+        changed: false,
+        timerId: null as number | null,
+      };
+
+      dragState.timerId = window.setTimeout(() => {
+        if (internalDragRef.current !== dragState) return;
+        dragState.active = true;
+        dragState.timerId = null;
+        suppressNextClickRef.current = true;
+        setHoveredAppId(null);
+        setContextMenu(null);
+        setInternalDragAppId(appId);
+        document.body.style.cursor = "grabbing";
+        syncInternalDragTransform();
+      }, LONG_PRESS_MS);
+
+      internalDragRef.current = dragState;
+    },
+    [syncInternalDragTransform]
+  );
+
+  useEffect(() => {
+    const finishInternalDrag = () => {
+      const state = internalDragRef.current;
+      if (!state) return;
+      if (state.timerId !== null) {
+        window.clearTimeout(state.timerId);
+      }
+      const el = appSlotRefs.current.get(state.appId);
+      if (el) {
+        el.style.transform = "";
+      }
+      const wasActive = state.active;
+      const wasChanged = state.changed;
+      internalDragRef.current = null;
+      document.body.style.cursor = "";
+      if (wasActive) {
+        setInternalDragAppId(null);
+        if (wasChanged) {
+          void persistConfig(configRef.current);
+        }
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+        }, 80);
+      }
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const state = internalDragRef.current;
+      if (!state) return;
+
+      state.lastClientX = e.clientX;
+      state.lastClientY = e.clientY;
+
+      if (!state.active) {
+        const dist = Math.hypot(
+          e.clientX - state.startX,
+          e.clientY - state.startY
+        );
+        if (dist > 6 && state.timerId !== null) {
+          window.clearTimeout(state.timerId);
+          internalDragRef.current = null;
+        }
+        return;
+      }
+
+      syncInternalDragTransform();
+
+      const apps = configRef.current.apps;
+      const currentIdx = apps.findIndex((a) => a.id === state.appId);
+      if (currentIdx < 0) return;
+
+      let targetIdx = currentIdx;
+      if (isFreeWindowRef.current) {
+        for (let i = 0; i < apps.length; i += 1) {
+          if (i === currentIdx) continue;
+          const el = appSlotRefs.current.get(apps[i].id);
+          if (!el) continue;
+          const rect = el.getBoundingClientRect();
+          if (
+            e.clientX >= rect.left &&
+            e.clientX <= rect.right &&
+            e.clientY >= rect.top &&
+            e.clientY <= rect.bottom
+          ) {
+            targetIdx = i;
+            break;
+          }
+        }
+      } else {
+        const vertical = isVerticalRef.current;
+        const cursor = vertical ? e.clientY : e.clientX;
+        for (let i = 0; i < currentIdx; i += 1) {
+          const el = appSlotRefs.current.get(apps[i].id);
+          if (!el) continue;
+          const rect = el.getBoundingClientRect();
+          const mid = vertical
+            ? rect.top + rect.height / 2
+            : rect.left + rect.width / 2;
+          if (cursor < mid) {
+            targetIdx = i;
+            break;
+          }
+        }
+        if (targetIdx === currentIdx) {
+          for (let i = apps.length - 1; i > currentIdx; i -= 1) {
+            const el = appSlotRefs.current.get(apps[i].id);
+            if (!el) continue;
+            const rect = el.getBoundingClientRect();
+            const mid = vertical
+              ? rect.top + rect.height / 2
+              : rect.left + rect.width / 2;
+            if (cursor > mid) {
+              targetIdx = i;
+              break;
+            }
+          }
+        }
+      }
+
+      if (targetIdx !== currentIdx) {
+        const nextApps = [...apps];
+        const [moved] = nextApps.splice(currentIdx, 1);
+        nextApps.splice(targetIdx, 0, moved);
+        const nextConfig = { ...configRef.current, apps: nextApps };
+        configRef.current = nextConfig;
+        state.changed = true;
+        setConfig(nextConfig);
+      }
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", finishInternalDrag);
+    window.addEventListener("pointercancel", finishInternalDrag);
+    window.addEventListener("blur", finishInternalDrag);
+
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", finishInternalDrag);
+      window.removeEventListener("pointercancel", finishInternalDrag);
+      window.removeEventListener("blur", finishInternalDrag);
+      document.body.style.cursor = "";
+    };
+  }, [persistConfig, syncInternalDragTransform]);
 
   const dockBg = hexToRgba(config.backgroundColor, config.backgroundOpacity);
   const dockBorder = hexToRgba(config.borderColor, config.borderOpacity);
@@ -639,44 +928,173 @@ export function DockView() {
           </div>
         )}
 
-        {/* Registered Apps */}
+        {/* Registered Apps + Live External Drop Gap Indicator */}
         {config.apps.map((app, index) => {
-          const isHovered = hoveredAppId === app.id;
+          const isInternalDragging = internalDragAppId === app.id;
+          const isHovered = !internalDragAppId && hoveredAppId === app.id;
           const exists = pathExistsMap[app.id] ?? true;
+          const showIndicatorBefore =
+            isDragOverExternal &&
+            externalDropIndex === index &&
+            config.apps.length > 0;
+          const showIndicatorAfter =
+            isDragOverExternal &&
+            externalDropIndex === config.apps.length &&
+            index === config.apps.length - 1;
+
+          const shiftAmount =
+            isDragOverExternal && externalDropIndex !== null
+              ? getExternalShiftForIndex(index, externalDropIndex, config.iconSize)
+              : 0;
+
+          const shiftTransform =
+            shiftAmount === 0
+              ? ""
+              : isFreeWindow
+                ? `translate3d(${shiftAmount * 0.5}px, 0, 0)`
+                : isVertical
+                  ? `translate3d(0, ${shiftAmount}px, 0)`
+                  : `translate3d(${shiftAmount}px, 0, 0)`;
+
+          const iconTransform = isInternalDragging
+            ? undefined
+            : shiftTransform
+              ? `${shiftTransform}${isHovered ? " scale(1.06)" : ""}`
+              : isHovered
+                ? "scale(1.06)"
+                : "scale(1)";
+
+          const indicatorOffset = Math.max(
+            4,
+            Math.round(config.iconGap / 2 + Math.abs(shiftAmount) * 0.5)
+          );
 
           return (
             <div
               key={app.id}
+              ref={(el) => {
+                if (el) {
+                  appSlotRefs.current.set(app.id, el);
+                } else {
+                  appSlotRefs.current.delete(app.id);
+                }
+              }}
               data-no-drag="true"
-              draggable
-              onDragStart={() => setDraggedIndex(index)}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={() => handleReorderDrop(index)}
-              onDragEnd={() => setDraggedIndex(null)}
-              onMouseEnter={() => setHoveredAppId(app.id)}
-              onMouseLeave={() => setHoveredAppId((prev) => (prev === app.id ? null : prev))}
+              onPointerDown={(e) => handleAppPointerDown(e, app.id)}
+              onMouseEnter={() => {
+                if (!internalDragAppId) setHoveredAppId(app.id);
+              }}
+              onMouseLeave={() =>
+                setHoveredAppId((prev) => (prev === app.id ? null : prev))
+              }
               onClick={() => handleLaunchApp(app)}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                if (internalDragAppId) return;
                 setContextMenu({
                   app,
                   x: Math.min(e.clientX, layoutMetrics.winW - 165),
                   y: Math.min(e.clientY, layoutMetrics.winH - 155),
                 });
               }}
-              className="relative flex items-center justify-center shrink-0 cursor-pointer transition-transform duration-150 ease-out active:scale-95"
+              className={`relative flex items-center justify-center shrink-0 select-none ${
+                isInternalDragging
+                  ? "z-30 cursor-grabbing shadow-xl"
+                  : "cursor-pointer transition-transform duration-150 ease-out active:scale-95"
+              }`}
               style={{
                 width: `${config.iconSize}px`,
                 height: `${config.iconSize}px`,
                 borderRadius: `${Math.max(8, Math.round(config.iconSize * 0.22))}px`,
-                outline: isHovered
-                  ? `${config.hoverBorderWidth}px solid ${hoverBorderRgba}`
-                  : "0px solid transparent",
+                outline:
+                  isInternalDragging || isHovered
+                    ? `${Math.max(2, config.hoverBorderWidth)}px solid ${hoverBorderRgba}`
+                    : "0px solid transparent",
                 outlineOffset: "2px",
-                transform: isHovered ? "scale(1.06)" : "scale(1)",
+                transform: iconTransform,
               }}
             >
+              {/* External drop insertion indicator BEFORE this icon */}
+              {showIndicatorBefore && (
+                <div
+                  className="pointer-events-none absolute z-40 flex items-center justify-center"
+                  style={
+                    isVertical && !isFreeWindow
+                      ? {
+                          left: 0,
+                          right: 0,
+                          top: `-${indicatorOffset}px`,
+                          height: "4px",
+                          transform: "translateY(-50%)",
+                        }
+                      : {
+                          top: 0,
+                          bottom: 0,
+                          left: `-${indicatorOffset}px`,
+                          width: "4px",
+                          transform: "translateX(-50%)",
+                        }
+                  }
+                >
+                  <div
+                    className="rounded-full"
+                    style={{
+                      width: isVertical && !isFreeWindow ? "100%" : "3px",
+                      height: isVertical && !isFreeWindow ? "3px" : "100%",
+                      backgroundColor: hoverBorderRgba,
+                      boxShadow: `0 0 8px ${hoverBorderRgba}`,
+                    }}
+                  />
+                  <div
+                    className="absolute flex h-4 w-4 items-center justify-center rounded-full text-zinc-950 shadow"
+                    style={{ backgroundColor: hoverBorderRgba }}
+                  >
+                    <Plus size={11} strokeWidth={3} />
+                  </div>
+                </div>
+              )}
+
+              {/* External drop insertion indicator AFTER last icon */}
+              {showIndicatorAfter && (
+                <div
+                  className="pointer-events-none absolute z-40 flex items-center justify-center"
+                  style={
+                    isVertical && !isFreeWindow
+                      ? {
+                          left: 0,
+                          right: 0,
+                          bottom: `-${indicatorOffset}px`,
+                          height: "4px",
+                          transform: "translateY(50%)",
+                        }
+                      : {
+                          top: 0,
+                          bottom: 0,
+                          right: `-${indicatorOffset}px`,
+                          width: "4px",
+                          transform: "translateX(50%)",
+                        }
+                  }
+                >
+                  <div
+                    className="rounded-full"
+                    style={{
+                      width: isVertical && !isFreeWindow ? "100%" : "3px",
+                      height: isVertical && !isFreeWindow ? "3px" : "100%",
+                      backgroundColor: hoverBorderRgba,
+                      boxShadow: `0 0 8px ${hoverBorderRgba}`,
+                    }}
+                  />
+                  <div
+                    className="absolute flex h-4 w-4 items-center justify-center rounded-full text-zinc-950 shadow"
+                    style={{ backgroundColor: hoverBorderRgba }}
+                  >
+                    <Plus size={11} strokeWidth={3} />
+                  </div>
+                </div>
+              )}
+
               {app.iconDataUrl ? (
                 <img
                   src={app.iconDataUrl}
