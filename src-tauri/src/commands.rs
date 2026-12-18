@@ -1,5 +1,5 @@
 use crate::icons::{cache_custom_icon, extract_and_cache_icon, read_icon_data_url};
-use crate::models::{DockAppItem, DockConfig, MonitorInfo};
+use crate::models::{DockAppItem, DockConfig, MonitorInfo, UpdateInfo};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,6 +18,7 @@ use tauri_plugin_dialog::DialogExt;
 pub struct DockRuntimeState {
     pub always_on_top: Mutex<bool>,
     pub dock_inset: Mutex<(f64, f64, f64, f64)>,
+    pub pending_update: Mutex<Option<UpdateInfo>>,
 }
 
 fn config_file_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -411,6 +412,31 @@ pub async fn pick_image_file(app: AppHandle, title: String) -> Result<Option<Str
 }
 
 static OPENING_SETTINGS: AtomicBool = AtomicBool::new(false);
+static OPENING_UPDATE: AtomicBool = AtomicBool::new(false);
+
+fn apply_macos_dark_appearance(app: &AppHandle, win: &tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        let win_clone = win.clone();
+        let _ = app.run_on_main_thread(move || {
+            use objc2_app_kit::{
+                NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSColor,
+                NSWindow,
+            };
+            if let Ok(ptr) = win_clone.ns_window() {
+                let ns_win = unsafe { &*(ptr as *const NSWindow) };
+                let dark = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) };
+                ns_win.setAppearance(dark.as_deref());
+                let bg = NSColor::colorWithSRGBRed_green_blue_alpha(0.094, 0.094, 0.106, 1.0);
+                ns_win.setBackgroundColor(Some(&bg));
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, win);
+    }
+}
 
 #[tauri::command]
 pub async fn close_settings_window(app: AppHandle) -> Result<(), String> {
@@ -460,26 +486,77 @@ pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
     OPENING_SETTINGS.store(false, Ordering::SeqCst);
     let win = build_res.map_err(|e| e.to_string())?;
 
-    #[cfg(target_os = "macos")]
-    {
-        let win_clone = win.clone();
-        let _ = app.run_on_main_thread(move || {
-            use objc2_app_kit::{
-                NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSColor,
-                NSWindow,
-            };
-            if let Ok(ptr) = win_clone.ns_window() {
-                let ns_win = unsafe { &*(ptr as *const NSWindow) };
-                let dark = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) };
-                ns_win.setAppearance(dark.as_deref());
-                let bg = NSColor::colorWithSRGBRed_green_blue_alpha(0.094, 0.094, 0.106, 1.0);
-                ns_win.setBackgroundColor(Some(&bg));
-            }
-        });
-    }
+    apply_macos_dark_appearance(&app, &win);
 
     let _ = win.set_focus();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn open_update_window(app: AppHandle, update_info: UpdateInfo) -> Result<(), String> {
+    if let Some(state) = app.try_state::<DockRuntimeState>() {
+        if let Ok(mut guard) = state.pending_update.lock() {
+            *guard = Some(update_info);
+        }
+    }
+
+    if let Some(win) = app.get_webview_window("update") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    if OPENING_UPDATE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+
+    let title = if crate::is_korean_locale() {
+        "업데이트 알림 - 독도 (Dock-do)"
+    } else {
+        "Update Available - Dock-do"
+    };
+
+    let build_res = WebviewWindowBuilder::new(
+        &app,
+        "update",
+        WebviewUrl::App("update.html".into()),
+    )
+    .initialization_script("window.__DOCKDO_WINDOW__ = 'update';")
+    .title(title)
+    .theme(Some(tauri::Theme::Dark))
+    .inner_size(520.0, 560.0)
+    .min_inner_size(440.0, 420.0)
+    .resizable(true)
+    .always_on_top(true)
+    .center()
+    .build();
+
+    OPENING_UPDATE.store(false, Ordering::SeqCst);
+    let win = build_res.map_err(|e| e.to_string())?;
+
+    apply_macos_dark_appearance(&app, &win);
+
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_pending_update(app: AppHandle) -> Option<UpdateInfo> {
+    app.try_state::<DockRuntimeState>()
+        .and_then(|s| s.pending_update.lock().ok().and_then(|g| g.clone()))
+}
+
+#[tauri::command]
+pub fn exit_app(app: AppHandle) {
+    for (_, w) in app.webview_windows() {
+        let _ = w.destroy();
+    }
+    app.exit(0);
+    std::process::exit(0);
 }
 
 fn make_monitor_id(m: &tauri::Monitor, idx: usize) -> String {

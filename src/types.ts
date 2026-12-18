@@ -18,6 +18,14 @@ export interface MonitorInfo {
   height: number;
 }
 
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  releaseName: string;
+  body: string;
+  htmlUrl: string;
+}
+
 export interface DockConfig {
   apps: DockAppItem[];
   positionMode: PositionMode;

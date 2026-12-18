@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useStrings } from "../i18n";
+import { checkForUpdates } from "../utils/updater";
 import {
   AppWindow,
   FolderOpen,
@@ -104,6 +105,12 @@ export function DockView() {
         console.error("Failed to load config:", err);
         setLoaded(true);
       }
+
+      void checkForUpdates().then((updateInfo) => {
+        if (updateInfo) {
+          void invoke("open_update_window", { updateInfo }).catch(() => {});
+        }
+      });
 
       unlistenConfig = await listen<DockConfig>("config-updated", (event) => {
         setConfig(event.payload);

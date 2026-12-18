@@ -1,5 +1,6 @@
 import { DockView } from "./components/DockView";
 import { SettingsView } from "./components/SettingsView";
+import { UpdateView } from "./components/UpdateView";
 
 export function App() {
   const params = new URLSearchParams(window.location.search);
@@ -9,8 +10,18 @@ export function App() {
     winFlag === "settings" ||
     window.location.pathname.endsWith("settings.html") ||
     params.get("window") === "settings";
+  const isUpdate =
+    winFlag === "update" ||
+    window.location.pathname.endsWith("update.html") ||
+    params.get("window") === "update";
 
-  return isSettings ? <SettingsView /> : <DockView />;
+  if (isSettings) {
+    return <SettingsView />;
+  }
+  if (isUpdate) {
+    return <UpdateView />;
+  }
+  return <DockView />;
 }
 
 export default App;

@@ -116,6 +116,15 @@ const KO = {
   secAbout: "정보",
   aboutDesc:
     "대한민국의 독도처럼 시스템 기본 Dock에서 떨어져 독립적으로 동작하는 크로스플랫폼 세컨드 Dock입니다.",
+
+  updateTitle: "새 버전이 출시되었습니다",
+  updateSubtitle: "최신 릴리즈가 있습니다. 변경 사항을 확인하고 업데이트하세요.",
+  updateCurrentVersion: "현재 버전",
+  updateLatestVersion: "최신 버전",
+  updateNoNotes: "릴리즈 노트가 제공되지 않았습니다.",
+  updateLater: "나중에",
+  updateDownload: "다운로드 페이지 열기",
+  updateDownloadHint: "다운로드 페이지를 열면 앱이 자동으로 종료됩니다.",
 };
 
 const EN: typeof KO = {
@@ -229,6 +238,15 @@ const EN: typeof KO = {
   secAbout: "About",
   aboutDesc:
     "An independent cross-platform secondary dock for macOS and Windows, inspired by Dokdo.",
+
+  updateTitle: "A New Version is Available",
+  updateSubtitle: "A new release has been published. Review the release notes below.",
+  updateCurrentVersion: "Current",
+  updateLatestVersion: "Latest",
+  updateNoNotes: "No release notes provided.",
+  updateLater: "Later",
+  updateDownload: "Open Download Page",
+  updateDownloadHint: "Opening the download page will close Dock-do.",
 };
 
 export function useStrings() {
