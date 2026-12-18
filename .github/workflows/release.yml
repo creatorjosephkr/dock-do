@@ -29,7 +29,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             bundles: nsis
             artifact_glob: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
-            output_suffix: macOS-Windows.exe
+            output_suffix: WIndows.exe
 
     runs-on: ${{ matrix.os }}
 
