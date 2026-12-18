@@ -16,8 +16,6 @@ use tauri_plugin_dialog::DialogExt;
 
 #[derive(Default)]
 pub struct DockRuntimeState {
-    pub always_on_top: Mutex<bool>,
-    pub dock_inset: Mutex<(f64, f64, f64, f64)>,
     pub pending_update: Mutex<Option<UpdateInfo>>,
 }
 
@@ -118,12 +116,6 @@ pub fn save_config(app: AppHandle, mut config: DockConfig) -> Result<(), String>
 
     let json = serde_json::to_string_pretty(&disk_cfg).map_err(|e| e.to_string())?;
     fs::write(&path, json).map_err(|e| e.to_string())?;
-
-    if let Some(state) = app.try_state::<DockRuntimeState>() {
-        if let Ok(mut guard) = state.always_on_top.lock() {
-            *guard = config.always_on_top;
-        }
-    }
 
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.set_always_on_top(config.always_on_top);
@@ -651,16 +643,7 @@ pub fn update_dock_geometry(
     resizable: bool,
     target_monitor: Option<String>,
     move_to_target_monitor: bool,
-    dock_inset: Option<(f64, f64, f64, f64)>,
 ) -> Result<(), String> {
-    if let Some((pl, pt, dw, dh)) = dock_inset {
-        if let Some(state) = app.try_state::<DockRuntimeState>() {
-            if let Ok(mut guard) = state.dock_inset.lock() {
-                *guard = (pl, pt, dw, dh);
-            }
-        }
-    }
-
     let win = app
         .get_webview_window("main")
         .ok_or_else(|| "main 창을 찾을 수 없습니다.".to_string())?;
@@ -1037,15 +1020,6 @@ pub fn activate_main_window_native(app: &AppHandle) {
 
     let _ = win.show();
     let _ = win.set_focus();
-}
-
-#[tauri::command]
-pub fn activate_dock_window(app: AppHandle) -> Result<(), String> {
-    if app.get_webview_window("main").is_none() {
-        return Err("main 창을 찾을 수 없습니다.".to_string());
-    }
-    activate_main_window_native(&app);
-    Ok(())
 }
 
 #[tauri::command]

@@ -133,11 +133,6 @@ pub fn run() {
             let _tray = tray_builder.build(app)?;
 
             let cfg = commands::load_config_internal(app.handle());
-            if let Some(state) = app.try_state::<commands::DockRuntimeState>() {
-                if let Ok(mut guard) = state.always_on_top.lock() {
-                    *guard = cfg.always_on_top;
-                }
-            }
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.set_always_on_top(cfg.always_on_top);
                 let _ = main_win.set_shadow(false);
@@ -146,103 +141,6 @@ pub fn run() {
                         let _ = main_win.set_position(LogicalPosition::new(fx, fy));
                     }
                 }
-            }
-
-            #[cfg(target_os = "macos")]
-            {
-                let app_handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    use std::sync::{
-                        atomic::{AtomicBool, Ordering},
-                        Arc,
-                    };
-                    use std::time::Duration;
-
-                    let was_inside = Arc::new(AtomicBool::new(false));
-                    loop {
-                        std::thread::sleep(Duration::from_millis(80));
-                        let handle = app_handle.clone();
-                        let prev_inside = was_inside.clone();
-                        let _ = app_handle.run_on_main_thread(move || {
-                            use objc2::MainThreadMarker;
-                            use objc2_app_kit::{NSApplication, NSEvent, NSWindow};
-                            use tauri::Emitter;
-
-                            let Some(mtm) = MainThreadMarker::new() else {
-                                return;
-                            };
-                            let ns_app = NSApplication::sharedApplication(mtm);
-                            if ns_app.modalWindow().is_some() {
-                                return;
-                            }
-
-                            let Some(win) = handle.get_webview_window("main") else {
-                                return;
-                            };
-                            if !win.is_visible().unwrap_or(false) {
-                                prev_inside.store(false, Ordering::Relaxed);
-                                return;
-                            }
-
-                            let Ok(ptr) = win.ns_window() else {
-                                return;
-                            };
-                            let ns_win = unsafe { &*(ptr as *const NSWindow) };
-                            let frame = ns_win.frame();
-
-                            let (pad_l, pad_t, dock_w, dock_h) = handle
-                                .try_state::<commands::DockRuntimeState>()
-                                .and_then(|s| s.dock_inset.lock().ok().map(|g| *g))
-                                .unwrap_or((0.0, 0.0, 0.0, 0.0));
-
-                            let (rx, ry, rw, rh) = if dock_w > 0.0 && dock_h > 0.0 {
-                                let x = frame.origin.x + pad_l;
-                                let top_y = frame.origin.y + frame.size.height - pad_t;
-                                let y = top_y - dock_h;
-                                (x, y, dock_w, dock_h)
-                            } else {
-                                (
-                                    frame.origin.x,
-                                    frame.origin.y,
-                                    frame.size.width,
-                                    frame.size.height,
-                                )
-                            };
-
-                            let mouse = NSEvent::mouseLocation();
-                            let inside = mouse.x >= rx
-                                && mouse.x <= rx + rw
-                                && mouse.y >= ry
-                                && mouse.y <= ry + rh;
-
-                            let prev = prev_inside.swap(inside, Ordering::Relaxed);
-                            let always_on_top = handle
-                                .try_state::<commands::DockRuntimeState>()
-                                .and_then(|s| s.always_on_top.lock().ok().map(|g| *g))
-                                .unwrap_or(true);
-
-                            if !prev && inside {
-                                if !always_on_top {
-                                    let _ = win.set_always_on_top(true);
-                                }
-                                if !ns_win.isKeyWindow() || !ns_app.isActive() {
-                                    ns_app.activate();
-                                    #[allow(deprecated)]
-                                    ns_app.activateIgnoringOtherApps(true);
-                                    ns_win.orderFrontRegardless();
-                                    ns_win.makeKeyAndOrderFront(None);
-                                    let _ = win.set_focus();
-                                }
-                                let _ = win.emit("dock-hover-state", true);
-                            } else if prev && !inside {
-                                if !always_on_top {
-                                    let _ = win.set_always_on_top(false);
-                                }
-                                let _ = win.emit("dock-hover-state", false);
-                            }
-                        });
-                    }
-                });
             }
 
             Ok(())
@@ -267,7 +165,6 @@ pub fn run() {
             commands::list_monitors,
             commands::move_dock_to_monitor,
             commands::update_dock_geometry,
-            commands::activate_dock_window,
             commands::get_main_window_position,
         ])
         .run(tauri::generate_context!())

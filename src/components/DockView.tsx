@@ -48,8 +48,12 @@ export function DockView() {
   const t = useStrings();
   const [config, setConfig] = useState<DockConfig>(DEFAULT_CONFIG);
   const [loaded, setLoaded] = useState(false);
+  const [isWindowFocused, setIsWindowFocused] = useState(() =>
+    typeof document !== "undefined" ? document.hasFocus() : true
+  );
   const [hoveredDock, setHoveredDock] = useState(false);
   const [hoveredAppId, setHoveredAppId] = useState<string | null>(null);
+  const isWindowFocusedRef = useRef(isWindowFocused);
   const [isDragOverExternal, setIsDragOverExternal] = useState(false);
   const [externalDropIndex, setExternalDropIndex] = useState<number | null>(null);
   const [internalDragAppId, setInternalDragAppId] = useState<string | null>(null);
@@ -190,7 +194,7 @@ export function DockView() {
   useEffect(() => {
     let unlistenConfig: (() => void) | undefined;
     let unlistenPreview: (() => void) | undefined;
-    let unlistenHover: (() => void) | undefined;
+    let unlistenFocusChanged: (() => void) | undefined;
     let unlistenDragDrop: (() => void) | undefined;
     let unlistenMoved: (() => void) | undefined;
     let unlistenResized: (() => void) | undefined;
@@ -222,14 +226,29 @@ export function DockView() {
         checkPaths(event.payload.apps);
       });
 
-      unlistenHover = await listen<boolean>("dock-hover-state", (event) => {
-        setHoveredDock(event.payload);
-        if (!event.payload) {
+      const appWin = getCurrentWindow();
+      try {
+        const focused = await appWin.isFocused();
+        isWindowFocusedRef.current = focused;
+        setIsWindowFocused(focused);
+        if (!focused) {
+          setHoveredDock(false);
+          setHoveredAppId(null);
+        }
+      } catch {
+        // ignore
+      }
+
+      unlistenFocusChanged = await appWin.onFocusChanged(({ payload: focused }) => {
+        isWindowFocusedRef.current = focused;
+        setIsWindowFocused(focused);
+        if (focused) {
+          checkPaths(configRef.current.apps);
+        } else {
+          setHoveredDock(false);
           setHoveredAppId(null);
         }
       });
-
-      const appWin = getCurrentWindow();
       unlistenMoved = await appWin.onMoved(() => {
         if (suppressMoveSaveRef.current) return;
         if (configRef.current.positionMode !== "floating") return;
@@ -380,13 +399,24 @@ export function DockView() {
       });
     })();
 
-    const onFocus = () => checkPaths(configRef.current.apps);
+    const onFocus = () => {
+      isWindowFocusedRef.current = true;
+      setIsWindowFocused(true);
+      checkPaths(configRef.current.apps);
+    };
+    const onBlur = () => {
+      isWindowFocusedRef.current = false;
+      setIsWindowFocused(false);
+      setHoveredDock(false);
+      setHoveredAppId(null);
+    };
     window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
 
     return () => {
       unlistenConfig?.();
       unlistenPreview?.();
-      unlistenHover?.();
+      unlistenFocusChanged?.();
       unlistenDragDrop?.();
       unlistenMoved?.();
       unlistenResized?.();
@@ -397,6 +427,7 @@ export function DockView() {
         window.clearTimeout(resizeSaveTimerRef.current);
       }
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
     };
   }, [checkPaths, computeExternalDropIndex, persistConfig]);
 
@@ -507,12 +538,6 @@ export function DockView() {
       resizable: isFreeWindow,
       targetMonitor: currentTarget,
       moveToTargetMonitor,
-      dockInset: [
-        layoutMetrics.padLeft,
-        layoutMetrics.padTop,
-        layoutMetrics.dockW,
-        layoutMetrics.dockH,
-      ],
     })
       .catch((err) => console.error("update_dock_geometry failed:", err))
       .finally(() => {
@@ -971,24 +996,13 @@ export function DockView() {
       <div
         onDragOver={(e) => e.preventDefault()}
         onMouseEnter={() => {
-          if (!hoveredDock) {
+          if (isWindowFocusedRef.current && !hoveredDock) {
             setHoveredDock(true);
-            if (!config.alwaysOnTop) {
-              getCurrentWindow()
-                .setAlwaysOnTop(true)
-                .catch(() => {});
-            }
-            invoke("activate_dock_window").catch(() => {});
           }
         }}
         onMouseLeave={() => {
           setHoveredDock(false);
           setHoveredAppId(null);
-          if (!config.alwaysOnTop && !contextMenu) {
-            getCurrentWindow()
-              .setAlwaysOnTop(false)
-              .catch(() => {});
-          }
         }}
         onMouseDown={handleFloatingDragStart}
         className={`relative flex ${
@@ -1035,7 +1049,8 @@ export function DockView() {
         {/* Registered Apps + Live External Drop Gap Indicator */}
         {config.apps.map((app, index) => {
           const isInternalDragging = internalDragAppId === app.id;
-          const isHovered = !internalDragAppId && hoveredAppId === app.id;
+          const isHovered =
+            isWindowFocused && !internalDragAppId && hoveredAppId === app.id;
           const exists = pathExistsMap[app.id] ?? true;
           const showIndicatorBefore =
             isDragOverExternal &&
@@ -1086,7 +1101,9 @@ export function DockView() {
               data-no-drag="true"
               onPointerDown={(e) => handleAppPointerDown(e, app.id)}
               onMouseEnter={() => {
-                if (!internalDragAppId) setHoveredAppId(app.id);
+                if (isWindowFocusedRef.current && !internalDragAppId) {
+                  setHoveredAppId(app.id);
+                }
               }}
               onMouseLeave={() =>
                 setHoveredAppId((prev) => (prev === app.id ? null : prev))
@@ -1253,24 +1270,28 @@ export function DockView() {
             type="button"
             data-no-drag="true"
             onClick={handleAddAppsClick}
-            onMouseEnter={() => setHoveredAppId("__add__")}
+            onMouseEnter={() => {
+              if (isWindowFocusedRef.current) setHoveredAppId("__add__");
+            }}
             onMouseLeave={() =>
               setHoveredAppId((prev) => (prev === "__add__" ? null : prev))
             }
-            className="relative flex items-center justify-center shrink-0 cursor-pointer bg-white/10 hover:bg-white/20 text-white/75 hover:text-white transition-all duration-150 active:scale-95"
+            className={`relative flex items-center justify-center shrink-0 cursor-pointer bg-white/10 text-white/75 transition-all duration-150 active:scale-95 ${
+              isWindowFocused ? "hover:bg-white/20 hover:text-white" : ""
+            }`}
             style={{
               width: `${config.iconSize}px`,
               height: `${config.iconSize}px`,
               borderRadius: `${Math.max(8, Math.round(config.iconSize * 0.22))}px`,
               outline:
-                hoveredAppId === "__add__"
+                isWindowFocused && hoveredAppId === "__add__"
                   ? `${config.hoverBorderWidth}px solid ${hoverBorderRgba}`
                   : "0px solid transparent",
               outlineOffset: "2px",
             }}
           >
             <Plus size={Math.max(16, Math.round(config.iconSize * 0.45))} />
-            {hoveredAppId === "__add__" && (
+            {isWindowFocused && hoveredAppId === "__add__" && (
               <div
                 className={`absolute z-50 pointer-events-none whitespace-nowrap px-2.5 py-1 rounded-md text-[11px] font-medium text-white bg-zinc-900/95 border border-white/15 shadow-lg ${tooltipPositionClass}`}
               >
@@ -1310,7 +1331,7 @@ export function DockView() {
               data-no-drag="true"
               onPointerDown={(e) => handleResizeStart(e, "SouthEast")}
               className={`absolute right-0 bottom-0 w-4 h-4 z-30 cursor-nwse-resize flex items-end justify-end p-1 transition-opacity duration-150 ${
-                hoveredDock || isResizingFree ? "opacity-90" : "opacity-45"
+                (isWindowFocused && hoveredDock) || isResizingFree ? "opacity-90" : "opacity-45"
               }`}
             >
               <svg width="8" height="8" viewBox="0 0 8 8" className="text-white/85 pointer-events-none">
@@ -1328,7 +1349,7 @@ export function DockView() {
         {/* Corner Fit + Settings Buttons (visible on Dock hover) */}
         <div
           className={`absolute -top-1.5 -right-1.5 flex items-center gap-1 transition-all duration-150 ${
-            hoveredDock ? "opacity-100 scale-100" : "opacity-0 scale-75 pointer-events-none"
+            isWindowFocused && hoveredDock ? "opacity-100 scale-100" : "opacity-0 scale-75 pointer-events-none"
           }`}
         >
           {isFreeWindow && (
