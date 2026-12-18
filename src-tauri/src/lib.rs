@@ -83,7 +83,10 @@ pub fn run() {
                         }
                     }
                     "open_settings" => {
-                        let _ = commands::open_settings_window(app.clone());
+                        let app_handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = commands::open_settings_window(app_handle).await;
+                        });
                     }
                     "quit" => {
                         for (_, w) in app.webview_windows() {

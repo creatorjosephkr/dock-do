@@ -3,7 +3,10 @@ use crate::models::{DockAppItem, DockConfig, MonitorInfo};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
@@ -397,20 +400,30 @@ pub async fn pick_image_file(app: AppHandle, title: String) -> Result<Option<Str
     }
 }
 
+static OPENING_SETTINGS: AtomicBool = AtomicBool::new(false);
+
 #[tauri::command]
-pub fn close_settings_window(app: AppHandle) -> Result<(), String> {
+pub async fn close_settings_window(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.destroy();
     }
+    OPENING_SETTINGS.store(false, Ordering::SeqCst);
     Ok(())
 }
 
 #[tauri::command]
-pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
+pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
+        return Ok(());
+    }
+
+    if OPENING_SETTINGS
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         return Ok(());
     }
 
@@ -420,7 +433,7 @@ pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
         "Dock-do Settings"
     };
 
-    let win = WebviewWindowBuilder::new(
+    let build_res = WebviewWindowBuilder::new(
         &app,
         "settings",
         WebviewUrl::App("settings.html".into()),
@@ -432,8 +445,10 @@ pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
     .min_inner_size(460.0, 540.0)
     .resizable(true)
     .center()
-    .build()
-    .map_err(|e| e.to_string())?;
+    .build();
+
+    OPENING_SETTINGS.store(false, Ordering::SeqCst);
+    let win = build_res.map_err(|e| e.to_string())?;
 
     #[cfg(target_os = "macos")]
     {
