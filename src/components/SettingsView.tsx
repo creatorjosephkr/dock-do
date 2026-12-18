@@ -309,9 +309,6 @@ export function SettingsView() {
             <h1 className="text-sm font-semibold tracking-tight truncate">
               {t.settingsTitle}
             </h1>
-            <p className="text-[11px] text-zinc-400 truncate">
-              {t.settingsSubtitle}
-            </p>
           </div>
         </div>
 
