@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22252E"/>
+      <stop offset="100%" stop-color="#101218"/>
+    </linearGradient>
+    <linearGradient id="frameStroke" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="tile1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="tile2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="tile3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#64748B"/>
+      <stop offset="100%" stop-color="#334155"/>
+    </linearGradient>
+    <filter id="tileShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.38"/>
+    </filter>
+  </defs>
+
+  <!-- Outer Squircle Frame -->
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#bgGrad)" stroke="url(#frameStroke)" stroke-width="10"/>
+
+  <!-- Subtle Inner Frame -->
+  <rect x="148" y="148" width="728" height="728" rx="136" fill="#FFFFFF" fill-opacity="0.03" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="4"/>
+
+  <!-- Slot 1 (Top-Left): Primary Sky-Blue App Icon -->
+  <rect x="204" y="204" width="276" height="276" rx="68" fill="url(#tile1)" filter="url(#tileShadow)"/>
+  <rect x="204" y="204" width="276" height="276" rx="68" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="4"/>
+
+  <!-- Slot 2 (Top-Right): Minimal Alabaster App Icon -->
+  <rect x="544" y="204" width="276" height="276" rx="68" fill="url(#tile2)" filter="url(#tileShadow)"/>
+  <rect x="544" y="204" width="276" height="276" rx="68" fill="none" stroke="#FFFFFF" stroke-opacity="0.5" stroke-width="4"/>
+
+  <!-- Slot 3 (Bottom-Left): Sleek Slate App Icon -->
+  <rect x="204" y="544" width="276" height="276" rx="68" fill="url(#tile3)" filter="url(#tileShadow)"/>
+  <rect x="204" y="544" width="276" height="276" rx="68" fill="none" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="4"/>
+
+  <!-- Slot 4 (Bottom-Right): Dashed Empty Area with '+' -->
+  <rect x="544" y="544" width="276" height="276" rx="68" fill="#FFFFFF" fill-opacity="0.025" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="5" stroke-dasharray="20 16"/>
+  <path d="M682 628V736M628 682H736" stroke="#FFFFFF" stroke-opacity="0.48" stroke-width="18" stroke-linecap="round"/>
+</svg>
