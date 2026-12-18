@@ -70,7 +70,7 @@ jobs:
           .dmgvenv/bin/pip install --upgrade dmgbuild
           mkdir -p release-assets
           DEST="release-assets/Dock-do-${VERSION}-${{ matrix.output_suffix }}"
-          .dmgvenv/bin/dmgbuild -s src-tauri/dmg_settings.py -D app="$APP_PATH" "독도 Apps Dock" "$DEST"
+          .dmgvenv/bin/dmgbuild -s src-tauri/dmg_settings.py -D app="$APP_PATH" "독도 Apps-Dock" "$DEST"
           echo "Packaged $DEST"
 
       - name: Prepare Windows release artifact
