@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Dock-do",
+  "productName": "독도 Apps Dock",
   "version": "1.0.0",
   "identifier": "com.dockdo.app",
   "build": {

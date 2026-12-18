@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleDisplayName</key>
-  <string>독도</string>
+  <string>독도 Apps Dock</string>
   <key>CFBundleName</key>
-  <string>독도</string>
+  <string>독도 Apps Dock</string>
   <key>CFBundleDevelopmentRegion</key>
   <string>ko</string>
   <key>LSHasLocalizedDisplayName</key>

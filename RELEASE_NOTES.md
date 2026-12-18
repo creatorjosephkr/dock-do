@@ -31,7 +31,7 @@
 3. 이 경우 아래 방법 중 하나로 실행할 수 있습니다.
    - **터미널 명령어(권장)**:
      ```bash
-     xattr -cr /Applications/Dock-do.app
+     xattr -cr "/Applications/독도 Apps Dock.app"
      ```
    - **시스템 설정**: `시스템 설정 > 개인정보 보호 및 보안` 하단에서 **확인 없이 열기** 클릭
 
