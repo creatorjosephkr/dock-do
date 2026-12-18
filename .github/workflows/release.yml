@@ -66,10 +66,11 @@ jobs:
         run: |
           VERSION=$(node -p "require('./package.json').version")
           APP_PATH=$(ls -d ${{ matrix.artifact_glob }} | head -n 1)
-          python3 -m pip install --upgrade dmgbuild
+          python3 -m venv .dmgvenv
+          .dmgvenv/bin/pip install --upgrade dmgbuild
           mkdir -p release-assets
           DEST="release-assets/Dock-do-${VERSION}-${{ matrix.output_suffix }}"
-          dmgbuild -s src-tauri/dmg_settings.py -D app="$APP_PATH" "Dock-do" "$DEST"
+          .dmgvenv/bin/dmgbuild -s src-tauri/dmg_settings.py -D app="$APP_PATH" "Dock-do" "$DEST"
           echo "Packaged $DEST"
 
       - name: Prepare Windows release artifact
