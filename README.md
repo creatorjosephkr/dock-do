@@ -1,7 +1,1 @@
-# Tauri + React + Typescript
-
-This template should help get you started developing with Tauri, React and Typescript in Vite.
-
-## Recommended IDE Setup
-
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+<img width="1672" height="941" alt="독도와 닮은 맥OS 독 앱 소개" src="https://github.com/user-attachments/assets/cb85478f-92ee-439c-807f-f5f327cd2831" />
