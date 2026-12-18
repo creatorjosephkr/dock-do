@@ -215,6 +215,7 @@ export function DockView() {
             try {
               const item = await invoke<DockAppItem>("add_app_from_path", {
                 path: normalized,
+                fromDrop: true,
               });
               added.push(item);
               existingPaths.add(item.path);
@@ -563,9 +564,12 @@ export function DockView() {
         paddingRight: layoutMetrics.padRight,
       }}
       onClick={() => setContextMenu(null)}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => e.preventDefault()}
     >
       {/* Main Dock Container */}
       <div
+        onDragOver={(e) => e.preventDefault()}
         onMouseEnter={() => {
           if (!hoveredDock) {
             setHoveredDock(true);

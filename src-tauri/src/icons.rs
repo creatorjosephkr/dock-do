@@ -164,32 +164,91 @@ fn extract_icon_platform(target_path: &str, out_path: &Path) -> bool {
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
     let script = r#"
-param([string]$target, [string]$outFile)
+$ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Drawing
+$target = $env:DOCKDO_TARGET
+$outFile = $env:DOCKDO_OUT
+if (-not $target -or -not $outFile) { exit 1 }
+
 $resolved = $target
-if ($target.ToLower().EndsWith(".lnk")) {
-    try {
-        $shell = New-Object -ComObject WScript.Shell
-        $sc = $shell.CreateShortcut($target)
-        if ($sc.IconLocation -and $sc.IconLocation -ne ",0") {
-            $iconPath = $sc.IconLocation.Split(",")[0]
-            if (Test-Path $iconPath) { $resolved = $iconPath }
-        } elseif ($sc.TargetPath -and (Test-Path $sc.TargetPath)) {
-            $resolved = $sc.TargetPath
+$iconIndex = 0
+$ext = [System.IO.Path]::GetExtension($target).ToLower()
+
+if ($ext -eq '.lnk') {
+    $shell = New-Object -ComObject WScript.Shell
+    $sc = $shell.CreateShortcut($target)
+    if ($sc.IconLocation -and $sc.IconLocation -ne ',0') {
+        $parts = $sc.IconLocation.Split(',')
+        $rawIconPath = [System.Environment]::ExpandEnvironmentVariables($parts[0].Trim())
+        if ($parts.Length -gt 1) { [void][int]::TryParse($parts[1].Trim(), [ref]$iconIndex) }
+        if ($rawIconPath -and (Test-Path -LiteralPath $rawIconPath)) {
+            $resolved = $rawIconPath
         }
-    } catch {}
+    }
+    if ($resolved -eq $target -and $sc.TargetPath) {
+        $tp = [System.Environment]::ExpandEnvironmentVariables($sc.TargetPath)
+        if ($tp -and (Test-Path -LiteralPath $tp)) {
+            $resolved = $tp
+        }
+    }
+} elseif ($ext -eq '.url') {
+    $lines = Get-Content -LiteralPath $target
+    foreach ($line in $lines) {
+        if ($line -match '^IconFile=(.+)$') {
+            $ic = [System.Environment]::ExpandEnvironmentVariables($matches[1].Trim())
+            if ($ic -and (Test-Path -LiteralPath $ic)) { $resolved = $ic }
+        } elseif ($line -match '^IconIndex=(\d+)$') {
+            $iconIndex = [int]$matches[1]
+        }
+    }
 }
-$icon = [System.Drawing.Icon]::ExtractAssociatedIcon($resolved)
-if ($icon -ne $null) {
-    $bmp = $icon.ToBitmap()
-    $bmp.Save($outFile, [System.Drawing.Imaging.ImageFormat]::Png)
-    $bmp.Dispose()
-    $icon.Dispose()
+
+$saved = $false
+try {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class DockDoIconNative {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint PrivateExtractIcons(
+        string lpszFile, int nIconIndex, int cxIcon, int cyIcon,
+        IntPtr[] phicon, uint[] piconid, uint nIcons, uint flags);
+    [DllImport("user32.dll")]
+    public static extern bool DestroyIcon(IntPtr hIcon);
+}
+"@
+    $handles = New-Object IntPtr[] 1
+    $ids = New-Object uint32[] 1
+    $count = [DockDoIconNative]::PrivateExtractIcons($resolved, $iconIndex, 128, 128, $handles, $ids, 1, 0)
+    if ($count -gt 0 -and $handles[0] -ne [IntPtr]::Zero) {
+        $ico = [System.Drawing.Icon]::FromHandle($handles[0])
+        $bmp = $ico.ToBitmap()
+        $bmp.Save($outFile, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmp.Dispose()
+        $ico.Dispose()
+        [void][DockDoIconNative]::DestroyIcon($handles[0])
+        $saved = Test-Path -LiteralPath $outFile
+    }
+} catch {}
+
+if (-not $saved) {
+    $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($resolved)
+    if ($icon -eq $null -and $resolved -ne $target) {
+        $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($target)
+    }
+    if ($icon -ne $null) {
+        $bmp = $icon.ToBitmap()
+        $bmp.Save($outFile, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmp.Dispose()
+        $icon.Dispose()
+    }
 }
 "#;
 
     let output = Command::new("powershell")
         .creation_flags(CREATE_NO_WINDOW)
+        .env("DOCKDO_TARGET", target_path)
+        .env("DOCKDO_OUT", out_path.as_os_str())
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -197,10 +256,6 @@ if ($icon -ne $null) {
             "Bypass",
             "-Command",
             script,
-            "-target",
-            target_path,
-            "-outFile",
-            &out_path.to_string_lossy(),
         ])
         .output();
 

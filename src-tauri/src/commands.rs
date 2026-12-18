@@ -90,7 +90,7 @@ fn clean_display_name(path: &str) -> String {
         .unwrap_or("App")
         .to_string();
 
-    for suffix in [".app", ".exe", ".lnk", ".bat", ".cmd", ".sh"] {
+    for suffix in [".app", ".exe", ".lnk", ".url", ".bat", ".cmd", ".sh"] {
         if raw.to_lowercase().ends_with(suffix) && raw.len() > suffix.len() {
             return raw[..raw.len() - suffix.len()].to_string();
         }
@@ -98,8 +98,45 @@ fn clean_display_name(path: &str) -> String {
     raw
 }
 
+#[cfg(target_os = "windows")]
+fn is_windows_desktop_shortcut(app: &AppHandle, p: &Path) -> bool {
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    if ext != "lnk" && ext != "url" {
+        return false;
+    }
+
+    let Some(parent) = p.parent() else {
+        return false;
+    };
+    let parent_norm = parent.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+
+    let mut desktop_candidates: Vec<String> = Vec::new();
+    if let Ok(d) = app.path().desktop_dir() {
+        desktop_candidates.push(d.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase());
+    }
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        desktop_candidates.push(format!("{}\\desktop", up.trim_end_matches('\\').to_lowercase()));
+    }
+    if let Ok(od) = std::env::var("OneDrive") {
+        desktop_candidates.push(format!("{}\\desktop", od.trim_end_matches('\\').to_lowercase()));
+    }
+    if let Ok(pub_dir) = std::env::var("PUBLIC") {
+        desktop_candidates.push(format!("{}\\desktop", pub_dir.trim_end_matches('\\').to_lowercase()));
+    }
+
+    desktop_candidates.iter().any(|d| d == &parent_norm)
+}
+
 #[tauri::command]
-pub fn add_app_from_path(app: AppHandle, path: String) -> Result<DockAppItem, String> {
+pub fn add_app_from_path(
+    app: AppHandle,
+    path: String,
+    from_drop: Option<bool>,
+) -> Result<DockAppItem, String> {
     let trimmed = path.trim().trim_end_matches(['/', '\\']).to_string();
     if trimmed.is_empty() {
         return Err("유효하지 않은 경로입니다.".to_string());
@@ -116,10 +153,36 @@ pub fn add_app_from_path(app: AppHandle, path: String) -> Result<DockAppItem, St
         None => (None, None),
     };
 
+    #[allow(unused_mut)]
+    let mut final_path = trimmed.clone();
+
+    #[cfg(target_os = "windows")]
+    if from_drop.unwrap_or(false) {
+        let src = Path::new(&trimmed);
+        if is_windows_desktop_shortcut(&app, src) {
+            if let Ok(data_dir) = app.path().app_data_dir() {
+                let shortcuts_dir = data_dir.join("shortcuts");
+                if fs::create_dir_all(&shortcuts_dir).is_ok() {
+                    if let Some(file_name) = src.file_name() {
+                        let dest = shortcuts_dir.join(format!("{}_{}", id, file_name.to_string_lossy()));
+                        if fs::rename(src, &dest).is_ok() {
+                            final_path = dest.to_string_lossy().to_string();
+                        } else if fs::copy(src, &dest).is_ok() {
+                            let _ = fs::remove_file(src);
+                            final_path = dest.to_string_lossy().to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = from_drop;
+
     Ok(DockAppItem {
         id,
         name,
-        path: trimmed,
+        path: final_path,
         icon_cache_file,
         icon_data_url,
     })
@@ -352,8 +415,9 @@ pub fn open_settings_window(app: AppHandle) -> Result<(), String> {
     let win = WebviewWindowBuilder::new(
         &app,
         "settings",
-        WebviewUrl::App("index.html?window=settings".into()),
+        WebviewUrl::App("settings.html".into()),
     )
+    .initialization_script("window.__DOCKDO_WINDOW__ = 'settings';")
     .title(title)
     .theme(Some(tauri::Theme::Dark))
     .inner_size(520.0, 680.0)
