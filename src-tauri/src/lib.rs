@@ -262,6 +262,8 @@ pub fn run() {
             commands::open_update_window,
             commands::get_pending_update,
             commands::exit_app,
+            commands::start_free_resize,
+            commands::stop_free_resize,
             commands::list_monitors,
             commands::move_dock_to_monitor,
             commands::update_dock_geometry,

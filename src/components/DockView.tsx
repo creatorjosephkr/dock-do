@@ -53,6 +53,7 @@ export function DockView() {
   const [isDragOverExternal, setIsDragOverExternal] = useState(false);
   const [externalDropIndex, setExternalDropIndex] = useState<number | null>(null);
   const [internalDragAppId, setInternalDragAppId] = useState<string | null>(null);
+  const [isResizingFree, setIsResizingFree] = useState(false);
   const [pathExistsMap, setPathExistsMap] = useState<Record<string, boolean>>({});
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const configRef = useRef<DockConfig>(DEFAULT_CONFIG);
@@ -61,6 +62,9 @@ export function DockView() {
   const appSlotRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const externalDropIndexRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
+  const isResizingFreeRef = useRef(false);
+  const liveResizeRafRef = useRef<number | null>(null);
+  const liveResizeSizeRef = useRef<{ w: number; h: number } | null>(null);
   const internalDragRef = useRef<{
     appId: string;
     startX: number;
@@ -250,7 +254,32 @@ export function DockView() {
         }, 150);
       });
 
-      unlistenResized = await appWin.onResized(({ payload }) => {
+      unlistenResized = await appWin.onResized(async ({ payload }) => {
+        if (isResizingFreeRef.current) {
+          // Live-follow native resize: update dock size once per animation frame
+          const scale = await appWin.scaleFactor();
+          liveResizeSizeRef.current = {
+            w: payload.width / scale,
+            h: payload.height / scale,
+          };
+          if (liveResizeRafRef.current === null) {
+            liveResizeRafRef.current = window.requestAnimationFrame(() => {
+              liveResizeRafRef.current = null;
+              const size = liveResizeSizeRef.current;
+              if (!size || !isResizingFreeRef.current) return;
+              const latest = configRef.current;
+              const nextCfg = {
+                ...latest,
+                floatingWidth: Math.round(size.w - EDGE_PAD * 2),
+                floatingHeight: Math.round(size.h - TOOLTIP_MARGIN_V - EDGE_PAD),
+              };
+              configRef.current = nextCfg;
+              setConfig(nextCfg);
+            });
+          }
+          return;
+        }
+        if (suppressMoveSaveRef.current) return;
         const current = configRef.current;
         if (
           current.positionMode !== "floating" ||
@@ -449,14 +478,14 @@ export function DockView() {
   }, [config, isVertical, isFreeWindow, contextMenu]);
 
   useEffect(() => {
-    if (!loaded) return;
+    if (!loaded || isResizingFree) return;
     getCurrentWindow()
       .setAlwaysOnTop(config.alwaysOnTop)
       .catch(() => {});
   }, [loaded, config.alwaysOnTop]);
 
   useEffect(() => {
-    if (!loaded) return;
+    if (!loaded || isResizingFree) return;
     const restoreFloatingPos = !hasRestoredFloatingRef.current;
     const currentTarget = config.targetMonitor ?? null;
     const moveToTargetMonitor =
@@ -500,6 +529,7 @@ export function DockView() {
     config.edgeOffset,
     config.targetMonitor,
     isFreeWindow,
+    isResizingFree,
   ]);
 
   const handleAddAppsClick = async () => {
@@ -779,18 +809,92 @@ export function DockView() {
     config.hoverBorderOpacity ?? 1
   );
 
-  const handleResizeStart = async (
-    e: React.MouseEvent,
+  const handleResizeStart = (
+    e: React.PointerEvent<HTMLDivElement>,
     direction: "East" | "South" | "SouthEast"
   ) => {
+    if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
-    try {
-      await getCurrentWindow().startResizeDragging(direction);
-    } catch {
-      // ignore
-    }
+    if (isResizingFreeRef.current) return;
+
+    const cfg = configRef.current;
+    const itemCount =
+      cfg.apps.length +
+      (cfg.showAddButton ? 1 : 0) +
+      (cfg.apps.length === 0 && !cfg.showAddButton ? 1 : 0);
+
+    isResizingFreeRef.current = true;
+    suppressMoveSaveRef.current = true;
+    setIsResizingFree(true);
+    document.body.style.userSelect = "none";
+    document.body.style.cursor =
+      direction === "East"
+        ? "ew-resize"
+        : direction === "South"
+          ? "ns-resize"
+          : "nwse-resize";
+
+    // Native (Rust) side tracks the global cursor and resizes the window smoothly,
+    // so the drag never "loses" the edge even when the cursor leaves the window.
+    invoke("start_free_resize", {
+      direction,
+      iconSize: cfg.iconSize,
+      iconGap: cfg.iconGap,
+      dockPadding: cfg.dockPadding,
+      borderWidth: cfg.borderWidth,
+      itemCount,
+      extraW: EDGE_PAD * 2,
+      extraH: TOOLTIP_MARGIN_V + EDGE_PAD,
+    }).catch((err) => {
+      console.error("start_free_resize failed:", err);
+      isResizingFreeRef.current = false;
+      suppressMoveSaveRef.current = false;
+      setIsResizingFree(false);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+    });
   };
+
+  useEffect(() => {
+    let unlistenEnd: (() => void) | undefined;
+    (async () => {
+      unlistenEnd = await listen<{ width: number; height: number }>(
+        "free-resize-end",
+        (event) => {
+          const { width, height } = event.payload;
+          const latest = configRef.current;
+          const dockW = Math.round(width - EDGE_PAD * 2);
+          const dockH = Math.round(height - TOOLTIP_MARGIN_V - EDGE_PAD);
+          isResizingFreeRef.current = false;
+          document.body.style.userSelect = "";
+          document.body.style.cursor = "";
+          setIsResizingFree(false);
+          void persistConfig({
+            ...latest,
+            floatingWidth: dockW,
+            floatingHeight: dockH,
+          }).finally(() => {
+            window.setTimeout(() => {
+              suppressMoveSaveRef.current = false;
+            }, 250);
+          });
+        }
+      );
+    })();
+
+    const stopResize = () => {
+      if (isResizingFreeRef.current) {
+        invoke("stop_free_resize").catch(() => {});
+      }
+    };
+    window.addEventListener("pointerup", stopResize);
+
+    return () => {
+      unlistenEnd?.();
+      window.removeEventListener("pointerup", stopResize);
+    };
+  }, [persistConfig]);
 
   const handleFitToIcons = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -1194,22 +1298,22 @@ export function DockView() {
           <>
             <div
               data-no-drag="true"
-              onMouseDown={(e) => handleResizeStart(e, "East")}
-              className="absolute top-2 bottom-3 right-0 w-1.5 cursor-ew-resize"
+              onPointerDown={(e) => handleResizeStart(e, "East")}
+              className="absolute top-2 bottom-4 right-0 w-2 z-30 cursor-ew-resize"
             />
             <div
               data-no-drag="true"
-              onMouseDown={(e) => handleResizeStart(e, "South")}
-              className="absolute left-2 right-3 bottom-0 h-1.5 cursor-ns-resize"
+              onPointerDown={(e) => handleResizeStart(e, "South")}
+              className="absolute left-2 right-4 bottom-0 h-2 z-30 cursor-ns-resize"
             />
             <div
               data-no-drag="true"
-              onMouseDown={(e) => handleResizeStart(e, "SouthEast")}
-              className={`absolute right-0.5 bottom-0.5 w-3.5 h-3.5 cursor-nwse-resize flex items-end justify-end p-0.5 transition-opacity duration-150 ${
-                hoveredDock ? "opacity-75" : "opacity-0"
+              onPointerDown={(e) => handleResizeStart(e, "SouthEast")}
+              className={`absolute right-0 bottom-0 w-4 h-4 z-30 cursor-nwse-resize flex items-end justify-end p-1 transition-opacity duration-150 ${
+                hoveredDock || isResizingFree ? "opacity-90" : "opacity-45"
               }`}
             >
-              <svg width="8" height="8" viewBox="0 0 8 8" className="text-white/80">
+              <svg width="8" height="8" viewBox="0 0 8 8" className="text-white/85 pointer-events-none">
                 <path
                   d="M7 1L1 7M7 4.5L4.5 7"
                   stroke="currentColor"

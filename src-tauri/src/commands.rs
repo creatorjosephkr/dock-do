@@ -886,6 +886,125 @@ pub fn move_dock_to_monitor(
     Ok((x, y))
 }
 
+static FREE_RESIZING: AtomicBool = AtomicBool::new(false);
+
+fn is_left_mouse_down() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSEvent;
+        (NSEvent::pressedMouseButtons() & 1) == 1
+    }
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetAsyncKeyState(v_key: i32) -> i16;
+        }
+        let state = unsafe { GetAsyncKeyState(0x01) };
+        (state as u16 & 0x8000) != 0
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        true
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FreeResizeEnd {
+    width: f64,
+    height: f64,
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn start_free_resize(
+    app: AppHandle,
+    direction: String,
+    icon_size: f64,
+    icon_gap: f64,
+    dock_padding: f64,
+    border_width: f64,
+    item_count: u32,
+    extra_w: f64,
+    extra_h: f64,
+) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main 창을 찾을 수 없습니다.".to_string())?;
+
+    if FREE_RESIZING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let start_size = win
+        .inner_size()
+        .map(|s| (s.width as f64 / scale, s.height as f64 / scale))
+        .map_err(|e| {
+            FREE_RESIZING.store(false, Ordering::SeqCst);
+            e.to_string()
+        })?;
+    let start_cursor = app.cursor_position().map_err(|e| {
+        FREE_RESIZING.store(false, Ordering::SeqCst);
+        e.to_string()
+    })?;
+
+    let resize_x = direction == "East" || direction == "SouthEast";
+    let resize_y = direction == "South" || direction == "SouthEast";
+    let item_count = item_count.max(1) as f64;
+    let min_dock_w = icon_size + dock_padding * 2.0 + border_width * 2.0;
+
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        let mut last = (start_size.0.round(), start_size.1.round());
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            if !FREE_RESIZING.load(Ordering::SeqCst) || !is_left_mouse_down() {
+                break;
+            }
+            let Ok(cursor) = app_handle.cursor_position() else {
+                continue;
+            };
+            let dx = if resize_x { (cursor.x - start_cursor.x) / scale } else { 0.0 };
+            let dy = if resize_y { (cursor.y - start_cursor.y) / scale } else { 0.0 };
+
+            let dock_w = (start_size.0 - extra_w + dx).max(min_dock_w).round();
+            let inner_w = (dock_w - dock_padding * 2.0 - border_width * 2.0).max(icon_size);
+            let cols = ((inner_w + icon_gap) / (icon_size + icon_gap)).floor().max(1.0);
+            let rows = (item_count / cols).ceil().max(1.0);
+            let min_dock_h = rows * icon_size
+                + (rows - 1.0).max(0.0) * icon_gap
+                + dock_padding * 2.0
+                + border_width * 2.0;
+            let dock_h = (start_size.1 - extra_h + dy).max(min_dock_h).round();
+
+            let next = (dock_w + extra_w, dock_h + extra_h);
+            if next != last {
+                last = next;
+                if let Some(w) = app_handle.get_webview_window("main") {
+                    let _ = w.set_size(LogicalSize::new(next.0, next.1));
+                }
+            }
+        }
+        FREE_RESIZING.store(false, Ordering::SeqCst);
+        let _ = app_handle.emit(
+            "free-resize-end",
+            FreeResizeEnd {
+                width: last.0,
+                height: last.1,
+            },
+        );
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn stop_free_resize() {
+    FREE_RESIZING.store(false, Ordering::SeqCst);
+}
+
 pub fn activate_main_window_native(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         return;
