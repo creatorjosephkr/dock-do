@@ -27,18 +27,42 @@ fn config_file_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("config.json"))
 }
 
-fn hydrate_icons(app: &AppHandle, config: &mut DockConfig, extract_missing: bool) {
+fn needs_windows_icon_refresh(item: &DockAppItem) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        if !Path::new(&item.path).exists() {
+            return false;
+        }
+        match item.icon_cache_file.as_deref() {
+            Some(name) if name.starts_with("custom_") || name.starts_with("noarrow_") => false,
+            _ => true,
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = item;
+        false
+    }
+}
+
+fn hydrate_icons(app: &AppHandle, config: &mut DockConfig, extract_missing: bool) -> bool {
+    let mut updated_cache = false;
     for item in &mut config.apps {
         if let Some(ref cache_file) = item.icon_cache_file {
             item.icon_data_url = read_icon_data_url(app, cache_file);
         }
-        if extract_missing && item.icon_data_url.is_none() && Path::new(&item.path).exists() {
+        let should_extract = extract_missing
+            && Path::new(&item.path).exists()
+            && (item.icon_data_url.is_none() || needs_windows_icon_refresh(item));
+        if should_extract {
             if let Some((cache_file, data_url)) = extract_and_cache_icon(app, &item.path) {
                 item.icon_cache_file = Some(cache_file);
                 item.icon_data_url = Some(data_url);
+                updated_cache = true;
             }
         }
     }
+    updated_cache
 }
 
 pub fn load_config_internal(app: &AppHandle) -> DockConfig {
@@ -56,12 +80,26 @@ pub fn load_config_internal(app: &AppHandle) -> DockConfig {
 #[tauri::command]
 pub fn load_config(app: AppHandle) -> DockConfig {
     let cfg = load_config_internal(&app);
-    let missing_exists = cfg.apps.iter().any(|a| a.icon_data_url.is_none());
+    let missing_exists = cfg
+        .apps
+        .iter()
+        .any(|a| a.icon_data_url.is_none() || needs_windows_icon_refresh(a));
     if missing_exists {
         let app_handle = app.clone();
         tauri::async_runtime::spawn(async move {
             let mut full = load_config_internal(&app_handle);
-            hydrate_icons(&app_handle, &mut full, true);
+            let updated_cache = hydrate_icons(&app_handle, &mut full, true);
+            if updated_cache {
+                if let Ok(path) = config_file_path(&app_handle) {
+                    let mut disk_cfg = full.clone();
+                    for item in &mut disk_cfg.apps {
+                        item.icon_data_url = None;
+                    }
+                    if let Ok(json) = serde_json::to_string_pretty(&disk_cfg) {
+                        let _ = fs::write(&path, json);
+                    }
+                }
+            }
             let _ = app_handle.emit("config-updated", &full);
         });
     }

@@ -42,6 +42,9 @@ pub fn read_icon_data_url(app: &AppHandle, cache_file: &str) -> Option<String> {
 
 pub fn extract_and_cache_icon(app: &AppHandle, target_path: &str) -> Option<(String, String)> {
     let dir = icons_cache_dir(app).ok()?;
+    #[cfg(target_os = "windows")]
+    let file_name = format!("noarrow_{}.png", hash_string(target_path));
+    #[cfg(not(target_os = "windows"))]
     let file_name = format!("{}.png", hash_string(target_path));
     let out_path = dir.join(&file_name);
 
@@ -163,7 +166,7 @@ fn extract_icon_platform(target_path: &str, out_path: &Path) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-    let script = r#"
+    let script = r##"
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Drawing
 $target = $env:DOCKDO_TARGET
@@ -178,15 +181,21 @@ if ($ext -eq '.lnk') {
     $shell = New-Object -ComObject WScript.Shell
     $sc = $shell.CreateShortcut($target)
     if ($sc.IconLocation -and $sc.IconLocation -ne ',0') {
-        $parts = $sc.IconLocation.Split(',')
-        $rawIconPath = [System.Environment]::ExpandEnvironmentVariables($parts[0].Trim())
-        if ($parts.Length -gt 1) { [void][int]::TryParse($parts[1].Trim(), [ref]$iconIndex) }
+        $loc = $sc.IconLocation.Trim()
+        $commaIdx = $loc.LastIndexOf(',')
+        if ($commaIdx -ge 0) {
+            $rawIconPath = $loc.Substring(0, $commaIdx).Trim().Trim('"')
+            [void][int]::TryParse($loc.Substring($commaIdx + 1).Trim(), [ref]$iconIndex)
+        } else {
+            $rawIconPath = $loc.Trim('"')
+        }
+        $rawIconPath = [System.Environment]::ExpandEnvironmentVariables($rawIconPath)
         if ($rawIconPath -and (Test-Path -LiteralPath $rawIconPath)) {
             $resolved = $rawIconPath
         }
     }
     if ($resolved -eq $target -and $sc.TargetPath) {
-        $tp = [System.Environment]::ExpandEnvironmentVariables($sc.TargetPath)
+        $tp = [System.Environment]::ExpandEnvironmentVariables($sc.TargetPath.Trim().Trim('"'))
         if ($tp -and (Test-Path -LiteralPath $tp)) {
             $resolved = $tp
         }
@@ -195,55 +204,144 @@ if ($ext -eq '.lnk') {
     $lines = Get-Content -LiteralPath $target
     foreach ($line in $lines) {
         if ($line -match '^IconFile=(.+)$') {
-            $ic = [System.Environment]::ExpandEnvironmentVariables($matches[1].Trim())
+            $ic = [System.Environment]::ExpandEnvironmentVariables($matches[1].Trim().Trim('"'))
             if ($ic -and (Test-Path -LiteralPath $ic)) { $resolved = $ic }
-        } elseif ($line -match '^IconIndex=(\d+)$') {
+        } elseif ($line -match '^IconIndex=(-?\d+)$') {
             $iconIndex = [int]$matches[1]
         }
     }
 }
 
 $saved = $false
-try {
-    Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public class DockDoIconNative {
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    public static extern uint PrivateExtractIcons(
-        string lpszFile, int nIconIndex, int cxIcon, int cyIcon,
-        IntPtr[] phicon, uint[] piconid, uint nIcons, uint flags);
-    [DllImport("user32.dll")]
-    public static extern bool DestroyIcon(IntPtr hIcon);
-}
-"@
-    $handles = New-Object IntPtr[] 1
-    $ids = New-Object uint32[] 1
-    $count = [DockDoIconNative]::PrivateExtractIcons($resolved, $iconIndex, 128, 128, $handles, $ids, 1, 0)
-    if ($count -gt 0 -and $handles[0] -ne [IntPtr]::Zero) {
-        $ico = [System.Drawing.Icon]::FromHandle($handles[0])
+$resolvedExt = [System.IO.Path]::GetExtension($resolved).ToLower()
+
+if ($resolvedExt -eq '.ico' -and (Test-Path -LiteralPath $resolved)) {
+    try {
+        $ico = New-Object System.Drawing.Icon($resolved, 128, 128)
         $bmp = $ico.ToBitmap()
         $bmp.Save($outFile, [System.Drawing.Imaging.ImageFormat]::Png)
         $bmp.Dispose()
         $ico.Dispose()
-        [void][DockDoIconNative]::DestroyIcon($handles[0])
         $saved = Test-Path -LiteralPath $outFile
-    }
-} catch {}
+    } catch {}
+}
 
 if (-not $saved) {
-    $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($resolved)
-    if ($icon -eq $null -and $resolved -ne $target) {
-        $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($target)
-    }
-    if ($icon -ne $null) {
-        $bmp = $icon.ToBitmap()
-        $bmp.Save($outFile, [System.Drawing.Imaging.ImageFormat]::Png)
-        $bmp.Dispose()
-        $icon.Dispose()
+    try {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct SHFILEINFO_DOCKDO {
+    public IntPtr hIcon;
+    public int iIcon;
+    public uint dwAttributes;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+    public string szDisplayName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)]
+    public string szTypeName;
+}
+
+[ComImport]
+[Guid("46EB5926-582E-4017-9FDF-E8998DAA0950")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IImageList_DockDo {
+    int Add(IntPtr hbmImage, IntPtr hbmMask, ref int pi);
+    int ReplaceIcon(int i, IntPtr hicon, ref int pi);
+    int SetOverlayImage(int iImage, int iOverlay);
+    int Replace(int i, IntPtr hbmImage, IntPtr hbmMask);
+    int AddMasked(IntPtr hbmImage, int crMask, ref int pi);
+    int Draw(IntPtr pimldp);
+    int Remove(int i);
+    int GetIcon(int i, int flags, out IntPtr picon);
+}
+
+public class DockDoIconNative {
+    public const uint SHGFI_ICON = 0x000000100;
+    public const uint SHGFI_LARGEICON = 0x000000000;
+    public const uint SHGFI_SYSICONINDEX = 0x000004000;
+    public const int SHIL_EXTRALARGE = 2;
+    public const int ILD_TRANSPARENT = 0x00000001;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint PrivateExtractIcons(
+        string lpszFile, int nIconIndex, int cxIcon, int cyIcon,
+        IntPtr[] phicon, uint[] piconid, uint nIcons, uint flags);
+
+    [DllImport("user32.dll")]
+    public static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SHGetFileInfo(
+        string pszPath, uint dwFileAttributes, ref SHFILEINFO_DOCKDO psfi, uint cbFileInfo, uint uFlags);
+
+    [DllImport("shell32.dll", EntryPoint = "#727")]
+    public static extern int SHGetImageList(int iImageList, ref Guid riid, out IImageList_DockDo ppv);
+
+    public static IntPtr GetCleanShellIcon(string path) {
+        SHFILEINFO_DOCKDO shfi = new SHFILEINFO_DOCKDO();
+        uint cb = (uint)Marshal.SizeOf(typeof(SHFILEINFO_DOCKDO));
+        // Request system icon index WITHOUT SHGFI_LINKOVERLAY so shortcut arrows are never drawn
+        IntPtr res = SHGetFileInfo(path, 0, ref shfi, cb, SHGFI_SYSICONINDEX);
+        if (res != IntPtr.Zero) {
+            try {
+                Guid iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
+                IImageList_DockDo imgList;
+                if (SHGetImageList(SHIL_EXTRALARGE, ref iid, out imgList) == 0 && imgList != null) {
+                    IntPtr hIcon;
+                    if (imgList.GetIcon(shfi.iIcon, ILD_TRANSPARENT, out hIcon) == 0 && hIcon != IntPtr.Zero) {
+                        Marshal.ReleaseComObject(imgList);
+                        return hIcon;
+                    }
+                    Marshal.ReleaseComObject(imgList);
+                }
+            } catch {}
+        }
+        // Fallback: SHGFI_ICON without SHGFI_LINKOVERLAY (also omits shortcut arrow)
+        SHFILEINFO_DOCKDO shfi2 = new SHFILEINFO_DOCKDO();
+        if (SHGetFileInfo(path, 0, ref shfi2, cb, SHGFI_ICON | SHGFI_LARGEICON) != IntPtr.Zero && shfi2.hIcon != IntPtr.Zero) {
+            return shfi2.hIcon;
+        }
+        return IntPtr.Zero;
     }
 }
-"#;
+"@
+        # 1. Try PrivateExtractIcons on resolved exe/dll/ico (never has shortcut overlay)
+        if ($resolvedExt -ne '.lnk' -and $resolvedExt -ne '.url') {
+            $handles = New-Object IntPtr[] 1
+            $ids = New-Object uint32[] 1
+            $count = [DockDoIconNative]::PrivateExtractIcons($resolved, $iconIndex, 128, 128, $handles, $ids, 1, 0)
+            if ($count -gt 0 -and $handles[0] -ne [IntPtr]::Zero) {
+                $ico = [System.Drawing.Icon]::FromHandle($handles[0])
+                $bmp = $ico.ToBitmap()
+                $bmp.Save($outFile, [System.Drawing.Imaging.ImageFormat]::Png)
+                $bmp.Dispose()
+                $ico.Dispose()
+                [void][DockDoIconNative]::DestroyIcon($handles[0])
+                $saved = Test-Path -LiteralPath $outFile
+            }
+        }
+
+        # 2. Clean Shell icon via SHGetFileInfo/SHGetImageList without SHGFI_LINKOVERLAY
+        if (-not $saved) {
+            $hIcon = [DockDoIconNative]::GetCleanShellIcon($resolved)
+            if ($hIcon -eq [IntPtr]::Zero -and $resolved -ne $target) {
+                $hIcon = [DockDoIconNative]::GetCleanShellIcon($target)
+            }
+            if ($hIcon -ne [IntPtr]::Zero) {
+                $ico = [System.Drawing.Icon]::FromHandle($hIcon)
+                $bmp = $ico.ToBitmap()
+                $bmp.Save($outFile, [System.Drawing.Imaging.ImageFormat]::Png)
+                $bmp.Dispose()
+                $ico.Dispose()
+                [void][DockDoIconNative]::DestroyIcon($hIcon)
+                $saved = Test-Path -LiteralPath $outFile
+            }
+        }
+    } catch {}
+}
+"##;
 
     let output = Command::new("powershell")
         .creation_flags(CREATE_NO_WINDOW)
