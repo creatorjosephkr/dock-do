@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "독도 Apps-Dock",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "identifier": "com.dockdo.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -46,7 +46,9 @@
       "resources/en.lproj/InfoPlist.strings": "en.lproj/InfoPlist.strings"
     },
     "macOS": {
-      "signingIdentity": "-",
+      "signingIdentity": "Developer ID Application: JOOWAN KIM (6G55J464M8)",
+      "providerShortName": "6G55J464M8",
+      "hardenedRuntime": true,
       "dmg": {
         "background": "dmg-background.png",
         "windowSize": {

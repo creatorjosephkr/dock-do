@@ -997,7 +997,7 @@ export function SettingsView() {
 
             <Section title={t.secAbout}>
               <p className="text-xs text-zinc-300 font-medium">
-                {t.appName} v1.0.0
+                {t.appName} v1.1.0
               </p>
               <p className="text-[11px] text-zinc-400 leading-relaxed">
                 {t.aboutDesc}

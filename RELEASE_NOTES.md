@@ -20,9 +20,9 @@
 ---
 
 ### 설치 파일 안내
-- `Dock-do-1.0.0-macOS-ARM.dmg` : macOS Apple Silicon (M1 / M2 / M3 / M4 등)
-- `Dock-do-1.0.0-macOS-intel.dmg` : macOS Intel
-- `Dock-do-1.0.0-WIndows.exe` : Windows (64-bit)
+- `Dock-do-1.1.0-macOS-ARM.dmg` : macOS Apple Silicon (M1 / M2 / M3 / M4 등)
+- `Dock-do-1.1.0-macOS-intel.dmg` : macOS Intel
+- `Dock-do-1.1.0-WIndows.exe` : Windows (64-bit)
 
 ---
 
@@ -30,13 +30,7 @@
 
 #### macOS
 1. DMG 파일을 열어 `독도 Apps-Dock` 아이콘을 `Applications` 폴더로 끌어다 놓아 설치합니다.
-2. Apple Developer 유료 인증서로 공증되지 않은 오픈소스 앱이므로 첫 실행 시 **"손상되었기 때문에 열 수 없습니다"** 또는 **"확인되지 않은 개발자"** 경고가 표시될 수 있습니다.
-3. 이 경우 아래 방법 중 하나로 실행할 수 있습니다.
-   - **터미널 명령어(권장)**:
-     ```bash
-     xattr -cr "/Applications/독도 Apps-Dock.app"
-     ```
-   - **시스템 설정**: `시스템 설정 > 개인정보 보호 및 보안` 하단에서 **확인 없이 열기** 클릭
+2. Apple Developer ID 인증서로 서명 및 공증된 앱이므로 별도의 보안 해제 없이 바로 실행할 수 있습니다.
 
 #### Windows
 1. 설치 파일 실행 시 **Windows의 PC 보호(SmartScreen)** 창이 나타나면 **추가 정보 > 실행**을 클릭해 설치를 진행하세요.
