@@ -61,6 +61,7 @@ pub fn run() {
         .setup(|app| {
             #[cfg(target_os = "macos")]
             {
+                commands::ensure_launch_agent_bundle_id(app.handle());
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
                 use objc2::MainThreadMarker;
                 use objc2_app_kit::{NSAppearance, NSAppearanceNameDarkAqua, NSApplication};

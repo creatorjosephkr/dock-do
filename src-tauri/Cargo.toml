@@ -1,6 +1,6 @@
 [package]
 name = "dock-do"
-version = "1.1.0"
+version = "1.1.1"
 description = "독도 (Dock-do) - Independent cross-platform Dock for macOS and Windows"
 authors = ["Dock-do"]
 edition = "2024"

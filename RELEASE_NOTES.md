@@ -20,9 +20,9 @@
 ---
 
 ### 설치 파일 안내
-- `Dock-do-1.1.0-macOS-ARM.dmg` : macOS Apple Silicon (M1 / M2 / M3 / M4 등)
-- `Dock-do-1.1.0-macOS-intel.dmg` : macOS Intel
-- `Dock-do-1.1.0-WIndows.exe` : Windows (64-bit)
+- `Dock-do-1.1.1-macOS-ARM.dmg` : macOS Apple Silicon (M1 / M2 / M3 / M4 등)
+- `Dock-do-1.1.1-macOS-intel.dmg` : macOS Intel
+- `Dock-do-1.1.1-WIndows.exe` : Windows (64-bit)
 
 ---
 

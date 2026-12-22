@@ -121,9 +121,73 @@ pub fn save_config(app: AppHandle, mut config: DockConfig) -> Result<(), String>
         let _ = main_win.set_always_on_top(config.always_on_top);
     }
 
+    #[cfg(target_os = "macos")]
+    ensure_launch_agent_bundle_id(&app);
+
     hydrate_icons(&app, &mut config, false);
     let _ = app.emit("config-updated", &config);
     Ok(())
+}
+
+/// Ensures the LaunchAgent plist created by `tauri-plugin-autostart` includes
+/// `AssociatedBundleIdentifiers` so macOS Login Items displays the app name and
+/// icon instead of falling back to the code-signing identity name.
+#[cfg(target_os = "macos")]
+pub fn ensure_launch_agent_bundle_id(app: &AppHandle) {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let app_name = &app.package_info().name;
+    let plist_path = home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{app_name}.plist"));
+    if !plist_path.exists() {
+        return;
+    }
+
+    let Ok(content) = fs::read_to_string(&plist_path) else {
+        return;
+    };
+    let bundle_id = &app.config().identifier;
+    let needle = "<string>".to_string() + bundle_id + "</string>";
+    if content.contains("<key>AssociatedBundleIdentifiers</key>") && content.contains(&needle) {
+        return;
+    }
+
+    let key = "<key>AssociatedBundleIdentifiers</key>";
+    let updated = if let Some(key_pos) = content.find(key) {
+        let after_key = &content[key_pos + key.len()..];
+        let trimmed = after_key.trim_start();
+        let ws_len = after_key.len() - trimmed.len();
+        if let Some(rest) = trimmed.strip_prefix("<array></array>") {
+            let mut out = String::with_capacity(content.len() + needle.len());
+            out.push_str(&content[..key_pos + key.len()]);
+            out.push_str(&after_key[..ws_len]);
+            out.push_str("<array>");
+            out.push_str(&needle);
+            out.push_str("</array>");
+            out.push_str(rest);
+            Some(out)
+        } else if let Some(rest) = trimmed.strip_prefix("<array/>") {
+            let mut out = String::with_capacity(content.len() + needle.len());
+            out.push_str(&content[..key_pos + key.len()]);
+            out.push_str(&after_key[..ws_len]);
+            out.push_str("<array>");
+            out.push_str(&needle);
+            out.push_str("</array>");
+            out.push_str(rest);
+            Some(out)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some(new_content) = updated {
+        let _ = fs::write(&plist_path, new_content);
+    }
 }
 
 fn clean_display_name(path: &str) -> String {
