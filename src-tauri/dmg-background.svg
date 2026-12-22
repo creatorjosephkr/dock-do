@@ -31,8 +31,4 @@
   <!-- Center Arrow -->
   <line x1="286" y1="190" x2="366" y2="190" stroke="#0284C7" stroke-width="3.5" stroke-linecap="round"/>
   <polyline points="354,178 368,190 354,202" fill="none" stroke="#0284C7" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-
-  <!-- Bottom Gatekeeper Note -->
-  <rect x="85" y="330" width="490" height="36" rx="10" fill="#FFFFFF" fill-opacity="0.82" stroke="#CBD5E1" stroke-width="1"/>
-  <text x="330" y="352" text-anchor="middle" fill="#334155" font-family="-apple-system, BlinkMacSystemFont, Menlo, monospace" font-size="10.5">실행 시 보안 경고가 뜨면 터미널: xattr -cr "/Applications/독도 Apps-Dock.app"</text>
 </svg>
