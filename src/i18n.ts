@@ -146,7 +146,8 @@ const KO = {
   updateLatestVersion: "최신 버전",
   updateNoNotes: "릴리즈 노트가 제공되지 않았습니다.",
   updateLater: "나중에",
-  updateDownload: "다운로드 페이지 열기",
+  updateDownloadBlog: "개발자 블로그에서 다운로드 하기",
+  updateDownloadGithub: "GitHub 저장소에서 다운로드 하기",
   updateDownloadHint: "다운로드 페이지를 열면 앱이 자동으로 종료됩니다.",
 };
 
@@ -291,7 +292,8 @@ const EN: typeof KO = {
   updateLatestVersion: "Latest",
   updateNoNotes: "No release notes provided.",
   updateLater: "Later",
-  updateDownload: "Open Download Page",
+  updateDownloadBlog: "Download from Developer Blog",
+  updateDownloadGithub: "Download from GitHub",
   updateDownloadHint: "Opening the download page will close Dock-do.",
 };
 

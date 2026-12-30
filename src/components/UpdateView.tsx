@@ -4,18 +4,25 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowRight, Download, ExternalLink, Sparkles } from "lucide-react";
 import { useStrings } from "../i18n";
-import { UpdateInfo } from "../types";
+import { DockConfig, UpdateInfo } from "../types";
 import { MarkdownContent } from "./MarkdownContent";
 
 const FALLBACK_RELEASES_URL =
   "https://github.com/creatorjosephkr/dock-do/releases/latest";
+const DEVELOPER_BLOG_URL = "https://blog.naver.com/josephk1010/224522440044";
 
 export function UpdateView() {
-  const t = useStrings();
+  const [localeSetting, setLocaleSetting] = useState<string>("system");
+  const t = useStrings(localeSetting);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [opening, setOpening] = useState(false);
 
   useEffect(() => {
+    invoke<DockConfig>("load_config")
+      .then((cfg) => {
+        if (cfg?.locale) setLocaleSetting(cfg.locale);
+      })
+      .catch(() => {});
     invoke<UpdateInfo | null>("get_pending_update")
       .then((info) => {
         if (info) {
@@ -33,21 +40,23 @@ export function UpdateView() {
     }
   }, []);
 
-  const handleDownloadAndExit = useCallback(async () => {
-    if (opening) return;
-    setOpening(true);
-    const targetUrl = updateInfo?.htmlUrl || FALLBACK_RELEASES_URL;
-    try {
-      await openUrl(targetUrl);
-    } catch {
-      // ignore opener errors before exiting
-    }
-    try {
-      await invoke("exit_app");
-    } catch {
-      await getCurrentWindow().close();
-    }
-  }, [opening, updateInfo]);
+  const handleDownloadAndExit = useCallback(
+    async (targetUrl: string) => {
+      if (opening) return;
+      setOpening(true);
+      try {
+        await openUrl(targetUrl);
+      } catch {
+        // ignore opener errors before exiting
+      }
+      try {
+        await invoke("exit_app");
+      } catch {
+        await getCurrentWindow().close();
+      }
+    },
+    [opening]
+  );
 
   return (
     <div className="flex h-screen w-screen flex-col bg-zinc-900 text-zinc-100 select-none">
@@ -89,7 +98,7 @@ export function UpdateView() {
       {/* Footer */}
       <div className="border-t border-zinc-800 bg-zinc-900/95 px-5 py-3.5">
         <div className="flex items-center justify-between gap-3">
-          <span className="text-[11px] text-zinc-400">
+          <span className="text-[11px] text-zinc-400 whitespace-nowrap">
             {t.updateDownloadHint}
           </span>
           <div className="flex shrink-0 items-center gap-2">
@@ -97,18 +106,32 @@ export function UpdateView() {
               type="button"
               onClick={handleLater}
               disabled={opening}
-              className="rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700 disabled:opacity-50 cursor-pointer"
+              className="rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700 disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               {t.updateLater}
             </button>
             <button
               type="button"
-              onClick={handleDownloadAndExit}
+              onClick={() => handleDownloadAndExit(DEVELOPER_BLOG_URL)}
               disabled={opening}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-400 disabled:opacity-60 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-400 disabled:opacity-60 cursor-pointer whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>{t.updateDownload}</span>
+              <span>{t.updateDownloadBlog}</span>
+              <ExternalLink className="h-3 w-3 opacity-80" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                handleDownloadAndExit(
+                  updateInfo?.htmlUrl || FALLBACK_RELEASES_URL
+                )
+              }
+              disabled={opening}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-400 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>{t.updateDownloadGithub}</span>
               <ExternalLink className="h-3 w-3 opacity-80" />
             </button>
           </div>
