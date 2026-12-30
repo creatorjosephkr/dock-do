@@ -1,6 +1,6 @@
 [package]
 name = "dock-do"
-version = "1.1.1"
+version = "1.2.0"
 description = "독도 (Dock-do) - Independent cross-platform Dock for macOS and Windows"
 authors = ["Dock-do"]
 edition = "2024"
@@ -26,7 +26,7 @@ base64 = "0.22"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString", "NSURL"] }
 objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSApplication", "NSColor", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSWindow", "objc2-uniform-type-identifiers"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAppearance", "NSApplication", "NSColor", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSWindow", "NSWorkspace", "objc2-uniform-type-identifiers"] }
 
 [profile.release]
 codegen-units = 1

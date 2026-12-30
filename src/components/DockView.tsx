@@ -38,15 +38,15 @@ interface ContextMenuState {
 
 const TOOLTIP_MARGIN_V = 38;
 const TOOLTIP_MARGIN_H = 124;
-const EDGE_PAD = 16;
+const EDGE_PAD = 4;
 const LONG_PRESS_MS = 250;
 const IS_MAC =
   typeof navigator !== "undefined" &&
   /mac/i.test(navigator.platform || navigator.userAgent);
 
 export function DockView() {
-  const t = useStrings();
   const [config, setConfig] = useState<DockConfig>(DEFAULT_CONFIG);
+  const t = useStrings(config.locale);
   const [loaded, setLoaded] = useState(false);
   const [isWindowFocused, setIsWindowFocused] = useState(() =>
     typeof document !== "undefined" ? document.hasFocus() : true
@@ -59,6 +59,13 @@ export function DockView() {
   const [internalDragAppId, setInternalDragAppId] = useState<string | null>(null);
   const [isResizingFree, setIsResizingFree] = useState(false);
   const [pathExistsMap, setPathExistsMap] = useState<Record<string, boolean>>({});
+  const [runningMap, setRunningMap] = useState<Record<string, boolean>>({});
+  const [monitorRevision, setMonitorRevision] = useState(0);
+  const [isAutoHidden, setIsAutoHidden] = useState(false);
+  const [autoHideAnimKey, setAutoHideAnimKey] = useState(0);
+  const hasAutoHideToggledRef = useRef(false);
+  const autoHideIgnoreTimerRef = useRef<number | null>(null);
+  const isAutoHiddenRef = useRef(false);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const configRef = useRef<DockConfig>(DEFAULT_CONFIG);
   const isVerticalRef = useRef(false);
@@ -163,6 +170,25 @@ export function DockView() {
     [getExternalShiftForIndex]
   );
 
+  const checkRunningApps = useCallback(async (apps: DockAppItem[]) => {
+    if (apps.length === 0) {
+      setRunningMap({});
+      return;
+    }
+    try {
+      const results = await invoke<boolean[]>("check_apps_running", {
+        paths: apps.map((a) => a.path),
+      });
+      const next: Record<string, boolean> = {};
+      apps.forEach((app, idx) => {
+        next[app.id] = results[idx] ?? false;
+      });
+      setRunningMap(next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const checkPaths = useCallback(async (apps: DockAppItem[]) => {
     if (apps.length === 0) {
       setPathExistsMap({});
@@ -198,6 +224,8 @@ export function DockView() {
     let unlistenDragDrop: (() => void) | undefined;
     let unlistenMoved: (() => void) | undefined;
     let unlistenResized: (() => void) | undefined;
+    let unlistenAutoHide: (() => void) | undefined;
+    let unlistenMonitors: (() => void) | undefined;
 
     (async () => {
       try {
@@ -205,10 +233,43 @@ export function DockView() {
         setConfig(cfg);
         setLoaded(true);
         checkPaths(cfg.apps);
+        checkRunningApps(cfg.apps);
       } catch (err) {
         console.error("Failed to load config:", err);
         setLoaded(true);
       }
+
+      unlistenAutoHide = await listen<{ hidden: boolean }>(
+        "auto-hide-state",
+        (event) => {
+          const nextHidden = event.payload.hidden;
+          if (isAutoHiddenRef.current === nextHidden) return;
+          isAutoHiddenRef.current = nextHidden;
+          hasAutoHideToggledRef.current = true;
+          setIsAutoHidden(nextHidden);
+          setAutoHideAnimKey((k) => k + 1);
+
+          if (autoHideIgnoreTimerRef.current !== null) {
+            window.clearTimeout(autoHideIgnoreTimerRef.current);
+            autoHideIgnoreTimerRef.current = null;
+          }
+
+          if (nextHidden) {
+            const hideMs = configRef.current.autoHideHideDurationMs ?? 1000;
+            const delay = configRef.current.autoHideMotionEnabled
+              ? hideMs + 40
+              : 20;
+            autoHideIgnoreTimerRef.current = window.setTimeout(() => {
+              autoHideIgnoreTimerRef.current = null;
+              if (isAutoHiddenRef.current) {
+                void invoke("set_dock_ignore_cursor", { ignore: true }).catch(() => {});
+              }
+            }, delay);
+          } else {
+            void invoke("set_dock_ignore_cursor", { ignore: false }).catch(() => {});
+          }
+        }
+      );
 
       void checkForUpdates().then((updateInfo) => {
         if (updateInfo) {
@@ -216,14 +277,20 @@ export function DockView() {
         }
       });
 
+      unlistenMonitors = await listen("monitors-changed", () => {
+        setMonitorRevision((r) => r + 1);
+      });
+
       unlistenConfig = await listen<DockConfig>("config-updated", (event) => {
         setConfig(event.payload);
         checkPaths(event.payload.apps);
+        checkRunningApps(event.payload.apps);
       });
 
       unlistenPreview = await listen<DockConfig>("config-preview", (event) => {
         setConfig(event.payload);
         checkPaths(event.payload.apps);
+        checkRunningApps(event.payload.apps);
       });
 
       const appWin = getCurrentWindow();
@@ -244,6 +311,7 @@ export function DockView() {
         setIsWindowFocused(focused);
         if (focused) {
           checkPaths(configRef.current.apps);
+          checkRunningApps(configRef.current.apps);
         } else {
           setHoveredDock(false);
           setHoveredAppId(null);
@@ -420,6 +488,11 @@ export function DockView() {
       unlistenDragDrop?.();
       unlistenMoved?.();
       unlistenResized?.();
+      unlistenAutoHide?.();
+      unlistenMonitors?.();
+      if (autoHideIgnoreTimerRef.current !== null) {
+        window.clearTimeout(autoHideIgnoreTimerRef.current);
+      }
       if (moveSaveTimerRef.current !== null) {
         window.clearTimeout(moveSaveTimerRef.current);
       }
@@ -429,7 +502,43 @@ export function DockView() {
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
     };
-  }, [checkPaths, computeExternalDropIndex, persistConfig]);
+  }, [checkPaths, checkRunningApps, computeExternalDropIndex, persistConfig]);
+
+  // Periodically check which dock apps are currently running
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = window.setInterval(() => {
+      void checkRunningApps(configRef.current.apps);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [loaded, checkRunningApps]);
+
+  // Sync auto-hide state with Rust backend (only active in docked modes)
+  const isDockedMode = config.positionMode !== "floating";
+  const autoHideActive = Boolean(config.autoHide) && isDockedMode;
+  const holdDockVisible = Boolean(
+    isDragOverExternal || contextMenu || internalDragAppId || isResizingFree
+  );
+
+  useEffect(() => {
+    if (!loaded) return;
+    if (!autoHideActive) {
+      if (isAutoHiddenRef.current) {
+        isAutoHiddenRef.current = false;
+        setIsAutoHidden(false);
+      }
+      hasAutoHideToggledRef.current = false;
+      if (autoHideIgnoreTimerRef.current !== null) {
+        window.clearTimeout(autoHideIgnoreTimerRef.current);
+        autoHideIgnoreTimerRef.current = null;
+      }
+    }
+    void invoke("set_auto_hide_state", {
+      enabled: autoHideActive,
+      positionMode: config.positionMode,
+      holdVisible: holdDockVisible,
+    }).catch(() => {});
+  }, [loaded, autoHideActive, config.positionMode, holdDockVisible]);
 
   // Compute exact window & dock dimensions whenever config changes
   const layoutMetrics = useMemo(() => {
@@ -510,10 +619,58 @@ export function DockView() {
 
   useEffect(() => {
     if (!loaded || isResizingFree) return;
-    getCurrentWindow()
-      .setAlwaysOnTop(config.alwaysOnTop)
-      .catch(() => {});
+    void invoke("sync_main_always_on_top", {
+      alwaysOnTop: config.alwaysOnTop,
+    }).catch(() => {});
   }, [loaded, config.alwaysOnTop]);
+
+  // Sync screen area reservation (Windows AppBar / macOS AX overlap avoidance)
+  useEffect(() => {
+    if (!loaded) return;
+    void invoke("update_cursor_passthrough", {
+      padTop: layoutMetrics.padTop,
+      padBottom: layoutMetrics.padBottom,
+      padLeft: layoutMetrics.padLeft,
+      padRight: layoutMetrics.padRight,
+      holdCapture: Boolean(
+        contextMenu || isDragOverExternal || internalDragAppId || isResizingFree
+      ),
+    }).catch(() => {});
+  }, [
+    loaded,
+    layoutMetrics.padTop,
+    layoutMetrics.padBottom,
+    layoutMetrics.padLeft,
+    layoutMetrics.padRight,
+    contextMenu,
+    isDragOverExternal,
+    internalDragAppId,
+    isResizingFree,
+  ]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    void invoke("set_reserve_screen_area", {
+      enabled: Boolean(config.reserveScreenArea),
+      positionMode: config.positionMode,
+      alwaysOnTop: config.alwaysOnTop,
+      gap: config.reserveGap ?? 8,
+      padTop: layoutMetrics.padTop,
+      padBottom: layoutMetrics.padBottom,
+      padLeft: layoutMetrics.padLeft,
+      padRight: layoutMetrics.padRight,
+    }).catch(() => {});
+  }, [
+    loaded,
+    config.reserveScreenArea,
+    config.reserveGap,
+    config.positionMode,
+    config.alwaysOnTop,
+    layoutMetrics.padTop,
+    layoutMetrics.padBottom,
+    layoutMetrics.padLeft,
+    layoutMetrics.padRight,
+  ]);
 
   useEffect(() => {
     if (!loaded || isResizingFree) return;
@@ -555,6 +712,7 @@ export function DockView() {
     config.targetMonitor,
     isFreeWindow,
     isResizingFree,
+    monitorRevision,
   ]);
 
   const handleAddAppsClick = async () => {
@@ -588,6 +746,9 @@ export function DockView() {
     setContextMenu(null);
     try {
       await invoke("launch_app", { path: app.path });
+      window.setTimeout(() => {
+        void checkRunningApps(configRef.current.apps);
+      }, 900);
     } catch (err) {
       console.error("Launch failed:", err);
       checkPaths(config.apps);
@@ -979,6 +1140,66 @@ export function DockView() {
       ? "justify-end"
       : "justify-center";
 
+  const targetOpacity = 1;
+
+  const hiddenByAutoHide = autoHideActive && isAutoHidden;
+  const motionEnabled = config.autoHideMotionEnabled ?? true;
+  const motionType = config.autoHideMotion ?? "easing";
+
+  const hideOffsets = useMemo(() => {
+    switch (config.positionMode) {
+      case "top":
+        return { tx: "0px", ty: "-135%", otx: "0px", oty: "10px", isVert: true };
+      case "left":
+        return { tx: "-135%", ty: "0px", otx: "10px", oty: "0px", isVert: false };
+      case "right":
+        return { tx: "135%", ty: "0px", otx: "-10px", oty: "0px", isVert: false };
+      default:
+        return { tx: "0px", ty: "135%", otx: "0px", oty: "-10px", isVert: true };
+    }
+  }, [config.positionMode]);
+
+  const dockMotionClass = useMemo(() => {
+    if (!autoHideActive || !motionEnabled) {
+      return "transition-opacity duration-200";
+    }
+    if (motionType === "spring") {
+      return hiddenByAutoHide
+        ? "dock-autohide-spring-out"
+        : "dock-autohide-spring-in";
+    }
+    if (motionType === "pop") {
+      if (!hasAutoHideToggledRef.current) return "transition-opacity duration-200";
+      return hiddenByAutoHide ? "dock-autohide-pop-out" : "dock-autohide-pop-in";
+    }
+    if (motionType === "mickey") {
+      if (!hasAutoHideToggledRef.current) return "transition-opacity duration-200";
+      if (hideOffsets.isVert) {
+        return hiddenByAutoHide
+          ? "dock-autohide-mickey-out-v"
+          : "dock-autohide-mickey-in-v";
+      }
+      return hiddenByAutoHide
+        ? "dock-autohide-mickey-out-h"
+        : "dock-autohide-mickey-in-h";
+    }
+    return hiddenByAutoHide
+      ? "dock-autohide-easing-out"
+      : "dock-autohide-easing-in";
+  }, [autoHideActive, motionEnabled, motionType, hiddenByAutoHide, hideOffsets.isVert]);
+
+  const useKeyframeAnim =
+    autoHideActive &&
+    motionEnabled &&
+    hasAutoHideToggledRef.current &&
+    (motionType === "pop" || motionType === "mickey");
+
+  const dockTransformStyle = hiddenByAutoHide
+    ? motionType === "pop" && motionEnabled
+      ? "translate3d(0, 0, 0) scale(0.5)"
+      : `translate3d(${hideOffsets.tx}, ${hideOffsets.ty}, 0)`
+    : "translate3d(0, 0, 0)";
+
   return (
     <div
       className="w-full h-full flex items-start justify-start relative"
@@ -994,9 +1215,10 @@ export function DockView() {
     >
       {/* Main Dock Container */}
       <div
+        key={useKeyframeAnim ? `dock-${autoHideAnimKey}` : "dock-static"}
         onDragOver={(e) => e.preventDefault()}
         onMouseEnter={() => {
-          if (isWindowFocusedRef.current && !hoveredDock) {
+          if (!hoveredDock) {
             setHoveredDock(true);
           }
         }}
@@ -1009,9 +1231,9 @@ export function DockView() {
           isFreeWindow
             ? "flex-row flex-wrap justify-start content-start items-start"
             : `items-center ${justifyClass} ${isVertical ? "flex-col" : "flex-row"}`
-        } transition-shadow duration-200 ${
+        } ${dockMotionClass} ${
           config.positionMode === "floating" ? "cursor-grab active:cursor-grabbing" : ""
-        }`}
+        } ${hiddenByAutoHide ? "pointer-events-none" : ""}`}
         style={{
           width: isFreeWindow ? `${layoutMetrics.dockW}px` : undefined,
           height: isFreeWindow ? `${layoutMetrics.dockH}px` : undefined,
@@ -1029,6 +1251,15 @@ export function DockView() {
           boxShadow: isDragOverExternal
             ? `0 0 0 2px ${hoverBorderRgba}`
             : "none",
+          opacity: hiddenByAutoHide ? 0 : targetOpacity,
+          transform: useKeyframeAnim ? undefined : dockTransformStyle,
+          ["--hide-tx" as string]: hideOffsets.tx,
+          ["--hide-ty" as string]: hideOffsets.ty,
+          ["--overshoot-tx" as string]: hideOffsets.otx,
+          ["--overshoot-ty" as string]: hideOffsets.oty,
+          ["--dock-target-opacity" as string]: String(targetOpacity),
+          ["--dock-show-ms" as string]: `${config.autoHideShowDurationMs ?? 1000}ms`,
+          ["--dock-hide-ms" as string]: `${config.autoHideHideDurationMs ?? 1000}ms`,
         }}
       >
         {/* Floating drag grip indicator */}
@@ -1241,12 +1472,28 @@ export function DockView() {
                 </div>
               )}
 
-              {/* Disconnected path badge */}
-              {!exists && (
+              {/* Disconnected path badge or Running app indicator */}
+              {!exists ? (
                 <span
                   className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 border border-zinc-900"
                   title={t.pathMissing}
                 />
+              ) : (
+                runningMap[app.id] && (
+                  <span
+                    className="absolute -bottom-0.5 -right-0.5 flex items-center justify-center rounded-full bg-emerald-500 border border-zinc-950 shadow-sm pointer-events-none"
+                    style={{
+                      width: `${Math.max(11, Math.min(15, Math.round(config.iconSize * 0.28)))}px`,
+                      height: `${Math.max(11, Math.min(15, Math.round(config.iconSize * 0.28)))}px`,
+                    }}
+                    title={t.runningApp}
+                  >
+                    <Play
+                      size={Math.max(6, Math.min(8, Math.round(config.iconSize * 0.14)))}
+                      className="text-white fill-white ml-[1px]"
+                    />
+                  </span>
+                )
               )}
 
               {/* Hover Tooltip */}

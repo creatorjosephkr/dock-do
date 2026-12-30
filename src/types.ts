@@ -1,6 +1,9 @@
 export type PositionMode = "bottom" | "top" | "left" | "right" | "floating";
 export type Orientation = "horizontal" | "vertical" | "free";
 export type Alignment = "start" | "center" | "end";
+export type AutoHideMotion = "easing" | "mickey" | "spring" | "pop";
+export type SettingsTheme = "dark" | "light";
+export type LocaleSetting = "system" | "ko" | "en";
 
 export interface DockAppItem {
   id: string;
@@ -52,6 +55,15 @@ export interface DockConfig {
   hoverBorderWidth: number;
   showAddButton: boolean;
   alwaysOnTop: boolean;
+  reserveScreenArea: boolean;
+  reserveGap: number;
+  autoHide: boolean;
+  autoHideMotionEnabled: boolean;
+  autoHideMotion: AutoHideMotion;
+  autoHideShowDurationMs: number;
+  autoHideHideDurationMs: number;
+  settingsTheme: SettingsTheme;
+  locale: LocaleSetting;
   autostart: boolean;
 }
 
@@ -81,6 +93,15 @@ export const DEFAULT_CONFIG: DockConfig = {
   hoverBorderWidth: 2,
   showAddButton: true,
   alwaysOnTop: true,
+  reserveScreenArea: false,
+  reserveGap: 8,
+  autoHide: false,
+  autoHideMotionEnabled: true,
+  autoHideMotion: "easing",
+  autoHideShowDurationMs: 1000,
+  autoHideHideDurationMs: 1000,
+  settingsTheme: "dark",
+  locale: "system",
   autostart: false,
 };
 

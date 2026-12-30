@@ -1,6 +1,7 @@
 mod commands;
 mod icons;
 mod models;
+mod window_reserve;
 
 use std::process::Command;
 use tauri::{
@@ -104,6 +105,7 @@ pub fn run() {
                         });
                     }
                     "quit" => {
+                        window_reserve::cleanup_on_exit(app);
                         for (_, w) in app.webview_windows() {
                             let _ = w.destroy();
                         }
@@ -144,6 +146,9 @@ pub fn run() {
                 }
             }
 
+            commands::start_monitor_watcher(app.handle().clone());
+            commands::start_cursor_passthrough_watcher(app.handle().clone());
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -154,6 +159,15 @@ pub fn run() {
             commands::launch_app,
             commands::reveal_in_folder,
             commands::check_paths_exist,
+            commands::check_apps_running,
+            commands::set_auto_hide_state,
+            commands::set_dock_ignore_cursor,
+            commands::check_accessibility_permission,
+            commands::request_accessibility_permission,
+            commands::set_reserve_screen_area,
+            commands::sync_main_always_on_top,
+            commands::set_settings_window_theme,
+            commands::update_cursor_passthrough,
             commands::pick_app_files,
             commands::pick_image_file,
             commands::open_settings_window,

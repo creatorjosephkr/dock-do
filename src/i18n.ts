@@ -40,7 +40,7 @@ const KO = {
   pickAppsTitle: "독도에 추가할 앱 선택",
   pickIconTitle: "커스텀 아이콘 이미지 선택",
 
-  tabLayout: "배치 · 아이콘",
+  tabLayout: "독 배치∙아이콘 설정",
   tabAppearance: "외관 · 테두리",
   tabApps: "앱 관리",
   tabSystem: "시스템",
@@ -108,6 +108,29 @@ const KO = {
   autostartLabel: "Mac / Windows 시작 시 독도 자동 실행",
   autostartFailed: "자동 실행 설정 변경 실패",
 
+  secWindowBehavior: "창 표시 · 자동 숨기기",
+  reserveScreenAreaLabel: "다른 앱 창과 겹침 방지 (영역 예약)",
+  reserveScreenAreaHint:
+    "고정 위치 + 항상 위에서 작동합니다. Windows는 작업표시줄처럼 영역을 예약하고, macOS는 손쉬운 사용 권한으로 겹치는 창을 독 밖으로 밀어냅니다.",
+  reserveGapLabel: "밀어내기 간격",
+  accessibilityRequired: "macOS 손쉬운 사용 권한이 필요합니다.",
+  accessibilityGranted: "손쉬운 사용 권한 허용됨",
+  accessibilityOpenSettings: "권한 요청 / 설정 열기",
+  autoHideLabel: "독 자동 숨기기",
+  autoHideHint: "하단/상단/좌측/우측 고정 위치 모드에서만 작동합니다.",
+  autoHideMotionEnabled: "자동 숨기기/나타나기 모션 사용",
+  autoHideMotionType: "모션 효과",
+  motionEasing: "이징",
+  motionMickey: "미키 마우징",
+  motionSpring: "스프링",
+  motionPop: "팝",
+  autoHideShowDuration: "나오는 시간",
+  autoHideHideDuration: "들어가는 시간",
+  runningApp: "실행 중",
+  themeLight: "밝게 테마로 전환",
+  themeDark: "어둡게 테마로 전환",
+  switchLanguage: "언어 전환 (한글 / English)",
+
   secReset: "설정 초기화",
   resetDesc:
     "등록된 앱 목록은 유지하고 외관/배치 설정만 기본값으로 되돌립니다.",
@@ -162,7 +185,7 @@ const EN: typeof KO = {
   pickAppsTitle: "Select apps to add to Dock-do",
   pickIconTitle: "Select custom icon image",
 
-  tabLayout: "Layout & Icons",
+  tabLayout: "Dock Layout & Icons",
   tabAppearance: "Appearance",
   tabApps: "Apps",
   tabSystem: "System",
@@ -230,6 +253,29 @@ const EN: typeof KO = {
   autostartLabel: "Launch Dock-do automatically on Mac / Windows startup",
   autostartFailed: "Failed to update autostart",
 
+  secWindowBehavior: "Window & Auto-Hide",
+  reserveScreenAreaLabel: "Prevent overlap with other windows",
+  reserveScreenAreaHint:
+    "Works when docked with Always on Top. Windows reserves screen space like the taskbar; macOS nudges overlapping windows out using Accessibility permission.",
+  reserveGapLabel: "Push gap",
+  accessibilityRequired: "macOS Accessibility permission is required.",
+  accessibilityGranted: "Accessibility permission granted",
+  accessibilityOpenSettings: "Request / Open Settings",
+  autoHideLabel: "Auto-hide Dock",
+  autoHideHint: "Only active in docked positions (Bottom / Top / Left / Right).",
+  autoHideMotionEnabled: "Enable show/hide motion",
+  autoHideMotionType: "Motion Style",
+  motionEasing: "Easing",
+  motionMickey: "Mickey-Mousing",
+  motionSpring: "Spring",
+  motionPop: "Pop",
+  autoHideShowDuration: "Show duration",
+  autoHideHideDuration: "Hide duration",
+  runningApp: "Running",
+  themeLight: "Switch to Light theme",
+  themeDark: "Switch to Dark theme",
+  switchLanguage: "Switch language (한국어 / English)",
+
   secReset: "Reset Settings",
   resetDesc:
     "Keep registered apps and restore layout & appearance settings to defaults.",
@@ -249,7 +295,12 @@ const EN: typeof KO = {
   updateDownloadHint: "Opening the download page will close Dock-do.",
 };
 
-export function useStrings() {
-  const locale = detectSystemLocale();
+export function resolveLocale(setting?: string | null): AppLocale {
+  if (setting === "ko" || setting === "en") return setting;
+  return detectSystemLocale();
+}
+
+export function useStrings(localeOverride?: string | null) {
+  const locale = resolveLocale(localeOverride);
   return locale === "ko" ? KO : EN;
 }

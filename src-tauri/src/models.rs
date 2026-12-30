@@ -86,6 +86,24 @@ pub struct DockConfig {
     #[serde(default = "default_true")]
     pub always_on_top: bool,
     #[serde(default)]
+    pub reserve_screen_area: bool,
+    #[serde(default = "default_reserve_gap")]
+    pub reserve_gap: f64,
+    #[serde(default)]
+    pub auto_hide: bool,
+    #[serde(default = "default_true")]
+    pub auto_hide_motion_enabled: bool,
+    #[serde(default = "default_auto_hide_motion")]
+    pub auto_hide_motion: String, // "easing" | "mickey" | "spring" | "pop"
+    #[serde(default = "default_auto_hide_duration_ms")]
+    pub auto_hide_show_duration_ms: u32,
+    #[serde(default = "default_auto_hide_duration_ms")]
+    pub auto_hide_hide_duration_ms: u32,
+    #[serde(default = "default_settings_theme")]
+    pub settings_theme: String, // "dark" | "light"
+    #[serde(default = "default_locale")]
+    pub locale: String, // "system" | "ko" | "en"
+    #[serde(default)]
     pub autostart: bool,
 }
 
@@ -146,6 +164,21 @@ fn default_floating_height() -> f64 {
 fn default_true() -> bool {
     true
 }
+fn default_reserve_gap() -> f64 {
+    8.0
+}
+fn default_auto_hide_motion() -> String {
+    "easing".to_string()
+}
+fn default_auto_hide_duration_ms() -> u32 {
+    1000
+}
+fn default_settings_theme() -> String {
+    "dark".to_string()
+}
+fn default_locale() -> String {
+    "system".to_string()
+}
 
 impl Default for DockConfig {
     fn default() -> Self {
@@ -175,6 +208,15 @@ impl Default for DockConfig {
             hover_border_width: default_hover_border_width(),
             show_add_button: true,
             always_on_top: true,
+            reserve_screen_area: false,
+            reserve_gap: default_reserve_gap(),
+            auto_hide: false,
+            auto_hide_motion_enabled: true,
+            auto_hide_motion: default_auto_hide_motion(),
+            auto_hide_show_duration_ms: default_auto_hide_duration_ms(),
+            auto_hide_hide_duration_ms: default_auto_hide_duration_ms(),
+            settings_theme: default_settings_theme(),
+            locale: default_locale(),
             autostart: false,
         }
     }

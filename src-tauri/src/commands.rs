@@ -14,9 +14,36 @@ use tauri::{
 #[cfg(not(target_os = "macos"))]
 use tauri_plugin_dialog::DialogExt;
 
+#[derive(Clone, Default)]
+pub struct AutoHideConfig {
+    pub enabled: bool,
+    pub position_mode: String,
+    pub hold_visible: bool,
+    pub is_hidden: bool,
+    pub mon_x: f64,
+    pub mon_y: f64,
+    pub mon_w: f64,
+    pub mon_h: f64,
+    pub win_x: f64,
+    pub win_y: f64,
+    pub win_w: f64,
+    pub win_h: f64,
+}
+
+#[derive(Clone, Default)]
+pub struct CursorPassThroughState {
+    pub pad_top: f64,
+    pub pad_bottom: f64,
+    pub pad_left: f64,
+    pub pad_right: f64,
+    pub hold_capture: bool,
+}
+
 #[derive(Default)]
 pub struct DockRuntimeState {
     pub pending_update: Mutex<Option<UpdateInfo>>,
+    pub auto_hide: Mutex<AutoHideConfig>,
+    pub cursor_passthrough: Mutex<CursorPassThroughState>,
 }
 
 fn config_file_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -106,6 +133,10 @@ pub fn load_config(app: AppHandle) -> DockConfig {
 
 #[tauri::command]
 pub fn save_config(app: AppHandle, mut config: DockConfig) -> Result<(), String> {
+    if config.auto_hide && config.always_on_top {
+        config.always_on_top = false;
+    }
+
     let path = config_file_path(&app)?;
 
     // Strip inline base64 data URLs before writing to disk to keep config.json tiny
@@ -118,7 +149,12 @@ pub fn save_config(app: AppHandle, mut config: DockConfig) -> Result<(), String>
     fs::write(&path, json).map_err(|e| e.to_string())?;
 
     if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.set_always_on_top(config.always_on_top);
+        let settings_open = app.get_webview_window("settings").is_some();
+        let _ = main_win.set_always_on_top(if settings_open {
+            false
+        } else {
+            config.always_on_top
+        });
     }
 
     #[cfg(target_os = "macos")]
@@ -380,6 +416,366 @@ pub fn check_paths_exist(paths: Vec<String>) -> Vec<bool> {
     paths.into_iter().map(|p| Path::new(&p).exists()).collect()
 }
 
+#[tauri::command]
+pub fn check_apps_running(paths: Vec<String>) -> Vec<bool> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSWorkspace;
+        use std::collections::HashSet;
+
+        let mut running_paths: HashSet<String> = HashSet::new();
+        let workspace = NSWorkspace::sharedWorkspace();
+        let running = workspace.runningApplications();
+        for app in running.iter() {
+            if let Some(url) = app.bundleURL() {
+                if let Some(ns_path) = url.path() {
+                    let s = ns_path.to_string();
+                    let norm = s.trim_end_matches('/').to_lowercase();
+                    running_paths.insert(norm);
+                    if let Ok(canon) = fs::canonicalize(&s) {
+                        let c = canon.to_string_lossy().trim_end_matches('/').to_lowercase();
+                        running_paths.insert(c);
+                    }
+                }
+            }
+        }
+
+        return paths
+            .into_iter()
+            .map(|p| {
+                let norm = p.trim().trim_end_matches('/').to_lowercase();
+                if running_paths.contains(&norm) {
+                    return true;
+                }
+                if let Ok(canon) = fs::canonicalize(p.trim()) {
+                    let c = canon.to_string_lossy().trim_end_matches('/').to_lowercase();
+                    if running_paths.contains(&c) {
+                        return true;
+                    }
+                }
+                false
+            })
+            .collect();
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::collections::HashSet;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let mut running_names: HashSet<String> = HashSet::new();
+        if let Ok(out) = Command::new("tasklist")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["/FO", "CSV", "/NH"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix('"') {
+                    if let Some(end) = rest.find('"') {
+                        running_names.insert(rest[..end].to_lowercase());
+                    }
+                }
+            }
+        }
+
+        return paths
+            .into_iter()
+            .map(|p| {
+                let name = Path::new(&p)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if name.is_empty() {
+                    return false;
+                }
+                running_names.contains(&name)
+                    || running_names.contains(&format!("{}.exe", name.trim_end_matches(".lnk")))
+            })
+            .collect();
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        vec![false; paths.len()]
+    }
+}
+
+static AUTO_HIDE_THREAD_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoHideStateEvent {
+    hidden: bool,
+}
+
+#[tauri::command]
+pub fn set_auto_hide_state(
+    app: AppHandle,
+    enabled: bool,
+    position_mode: String,
+    hold_visible: bool,
+) -> Result<(), String> {
+    let is_docked = position_mode != "floating";
+    let active = enabled && is_docked;
+
+    if let Some(state) = app.try_state::<DockRuntimeState>() {
+        if let Ok(mut guard) = state.auto_hide.lock() {
+            guard.enabled = active;
+            guard.position_mode = position_mode;
+            guard.hold_visible = hold_visible;
+        }
+    }
+
+    if !active {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_ignore_cursor_events(false);
+        }
+        let _ = app.emit("auto-hide-state", AutoHideStateEvent { hidden: false });
+        return Ok(());
+    }
+
+    ensure_auto_hide_poller(app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_dock_ignore_cursor(app: AppHandle, ignore: bool) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_ignore_cursor_events(ignore);
+    }
+}
+
+#[tauri::command]
+pub fn check_accessibility_permission() -> bool {
+    crate::window_reserve::is_accessibility_trusted()
+}
+
+#[tauri::command]
+pub fn request_accessibility_permission() -> bool {
+    crate::window_reserve::request_accessibility_permission()
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn set_reserve_screen_area(
+    app: AppHandle,
+    enabled: bool,
+    position_mode: String,
+    always_on_top: bool,
+    gap: Option<f64>,
+    pad_top: Option<f64>,
+    pad_bottom: Option<f64>,
+    pad_left: Option<f64>,
+    pad_right: Option<f64>,
+) {
+    let active = enabled && always_on_top && position_mode != "floating";
+    let (work_x, work_y, work_w, work_h, win_x, win_y, win_w, win_h) = app
+        .get_webview_window("main")
+        .map(|win| {
+            let s = win.scale_factor().unwrap_or(1.0);
+            let pos = win
+                .outer_position()
+                .map(|p| (p.x as f64 / s, p.y as f64 / s))
+                .unwrap_or((0.0, 0.0));
+            let size = win
+                .outer_size()
+                .map(|sz| (sz.width as f64 / s, sz.height as f64 / s))
+                .unwrap_or((0.0, 0.0));
+            let wa = win
+                .current_monitor()
+                .ok()
+                .flatten()
+                .or_else(|| win.primary_monitor().ok().flatten())
+                .map(|m| {
+                    let ms = m.scale_factor();
+                    let w = m.work_area();
+                    (
+                        w.position.x as f64 / ms,
+                        w.position.y as f64 / ms,
+                        w.size.width as f64 / ms,
+                        w.size.height as f64 / ms,
+                    )
+                })
+                .unwrap_or((0.0, 0.0, 1440.0, 900.0));
+            (wa.0, wa.1, wa.2, wa.3, pos.0, pos.1, size.0, size.1)
+        })
+        .unwrap_or((0.0, 0.0, 1440.0, 900.0, 0.0, 0.0, 0.0, 0.0));
+
+    crate::window_reserve::update_reserve_state(
+        &app,
+        crate::window_reserve::ReserveParams {
+            enabled: active,
+            position_mode,
+            gap: gap.unwrap_or(8.0),
+            pad_top: pad_top.unwrap_or(0.0),
+            pad_bottom: pad_bottom.unwrap_or(0.0),
+            pad_left: pad_left.unwrap_or(0.0),
+            pad_right: pad_right.unwrap_or(0.0),
+            work_x,
+            work_y,
+            work_w,
+            work_h,
+            win_x,
+            win_y,
+            win_w,
+            win_h,
+        },
+    );
+}
+
+fn ensure_auto_hide_poller(app: AppHandle) {
+    if AUTO_HIDE_THREAD_ACTIVE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    std::thread::spawn(move || {
+        let mut hidden = false;
+        let mut outside_since: Option<std::time::Instant> = None;
+
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+
+            let cfg = match app.try_state::<DockRuntimeState>() {
+                Some(state) => match state.auto_hide.lock() {
+                    Ok(g) => g.clone(),
+                    Err(_) => continue,
+                },
+                None => break,
+            };
+
+            if !cfg.enabled || cfg.position_mode == "floating" {
+                if hidden {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.set_ignore_cursor_events(false);
+                    }
+                    let _ = app.emit("auto-hide-state", AutoHideStateEvent { hidden: false });
+                }
+                break;
+            }
+
+            if cfg.hold_visible || app.get_webview_window("settings").is_some() {
+                outside_since = None;
+                if hidden {
+                    hidden = false;
+                    if let Some(state) = app.try_state::<DockRuntimeState>() {
+                        if let Ok(mut g) = state.auto_hide.lock() {
+                            g.is_hidden = false;
+                        }
+                    }
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.set_ignore_cursor_events(false);
+                    }
+                    let _ = app.emit("auto-hide-state", AutoHideStateEvent { hidden: false });
+                }
+                continue;
+            }
+
+            let Some(win) = app.get_webview_window("main") else {
+                continue;
+            };
+            let Ok(cursor) = app.cursor_position() else {
+                continue;
+            };
+            let scale = win.scale_factor().unwrap_or(1.0);
+            let cx = cursor.x / scale;
+            let cy = cursor.y / scale;
+
+            let mon_right = cfg.mon_x + cfg.mon_w;
+            let mon_bottom = cfg.mon_y + cfg.mon_h;
+            let edge_trigger = 10.0;
+            let pad_along = 24.0;
+            let pad_cross = 14.0;
+
+            let (in_edge, in_visible) = match cfg.position_mode.as_str() {
+                "top" => (
+                    cy >= cfg.mon_y - 4.0
+                        && cy <= cfg.mon_y + edge_trigger
+                        && cx >= cfg.win_x - pad_along
+                        && cx <= cfg.win_x + cfg.win_w + pad_along,
+                    cy >= cfg.mon_y - 4.0
+                        && cy <= cfg.win_y + cfg.win_h + pad_cross
+                        && cx >= cfg.win_x - pad_along
+                        && cx <= cfg.win_x + cfg.win_w + pad_along,
+                ),
+                "left" => (
+                    cx >= cfg.mon_x - 4.0
+                        && cx <= cfg.mon_x + edge_trigger
+                        && cy >= cfg.win_y - pad_along
+                        && cy <= cfg.win_y + cfg.win_h + pad_along,
+                    cx >= cfg.mon_x - 4.0
+                        && cx <= cfg.win_x + cfg.win_w + pad_cross
+                        && cy >= cfg.win_y - pad_along
+                        && cy <= cfg.win_y + cfg.win_h + pad_along,
+                ),
+                "right" => (
+                    cx <= mon_right + 4.0
+                        && cx >= mon_right - edge_trigger
+                        && cy >= cfg.win_y - pad_along
+                        && cy <= cfg.win_y + cfg.win_h + pad_along,
+                    cx <= mon_right + 4.0
+                        && cx >= cfg.win_x - pad_cross
+                        && cy >= cfg.win_y - pad_along
+                        && cy <= cfg.win_y + cfg.win_h + pad_along,
+                ),
+                _ => (
+                    // bottom
+                    cy <= mon_bottom + 4.0
+                        && cy >= mon_bottom - edge_trigger
+                        && cx >= cfg.win_x - pad_along
+                        && cx <= cfg.win_x + cfg.win_w + pad_along,
+                    cy <= mon_bottom + 4.0
+                        && cy >= cfg.win_y - pad_cross
+                        && cx >= cfg.win_x - pad_along
+                        && cx <= cfg.win_x + cfg.win_w + pad_along,
+                ),
+            };
+
+            if hidden {
+                if in_edge {
+                    hidden = false;
+                    outside_since = None;
+                    if let Some(state) = app.try_state::<DockRuntimeState>() {
+                        if let Ok(mut g) = state.auto_hide.lock() {
+                            g.is_hidden = false;
+                        }
+                    }
+                    let _ = win.set_ignore_cursor_events(false);
+                    let _ = app.emit("auto-hide-state", AutoHideStateEvent { hidden: false });
+                }
+            } else if in_visible {
+                outside_since = None;
+            } else {
+                match outside_since {
+                    None => {
+                        outside_since = Some(std::time::Instant::now());
+                    }
+                    Some(since) if since.elapsed() >= std::time::Duration::from_millis(260) => {
+                        hidden = true;
+                        outside_since = None;
+                        if let Some(state) = app.try_state::<DockRuntimeState>() {
+                            if let Ok(mut g) = state.auto_hide.lock() {
+                                g.is_hidden = true;
+                            }
+                        }
+                        let _ = app.emit("auto-hide-state", AutoHideStateEvent { hidden: true });
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        AUTO_HIDE_THREAD_ACTIVE.store(false, Ordering::SeqCst);
+    });
+}
+
 #[cfg(target_os = "macos")]
 fn run_macos_open_panel(
     app: &AppHandle,
@@ -508,28 +904,69 @@ pub async fn pick_image_file(app: AppHandle, title: String) -> Result<Option<Str
 static OPENING_SETTINGS: AtomicBool = AtomicBool::new(false);
 static OPENING_UPDATE: AtomicBool = AtomicBool::new(false);
 
-fn apply_macos_dark_appearance(app: &AppHandle, win: &tauri::WebviewWindow) {
+fn apply_macos_window_theme(app: &AppHandle, win: &tauri::WebviewWindow, light: bool) {
     #[cfg(target_os = "macos")]
     {
         let win_clone = win.clone();
         let _ = app.run_on_main_thread(move || {
             use objc2_app_kit::{
-                NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSColor,
-                NSWindow,
+                NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua,
+                NSAppearanceNameDarkAqua, NSColor, NSWindow,
             };
             if let Ok(ptr) = win_clone.ns_window() {
                 let ns_win = unsafe { &*(ptr as *const NSWindow) };
-                let dark = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) };
-                ns_win.setAppearance(dark.as_deref());
-                let bg = NSColor::colorWithSRGBRed_green_blue_alpha(0.094, 0.094, 0.106, 1.0);
-                ns_win.setBackgroundColor(Some(&bg));
+                if light {
+                    let aqua = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameAqua) };
+                    ns_win.setAppearance(aqua.as_deref());
+                    let bg = NSColor::colorWithSRGBRed_green_blue_alpha(0.96, 0.965, 0.975, 1.0);
+                    ns_win.setBackgroundColor(Some(&bg));
+                } else {
+                    let dark = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) };
+                    ns_win.setAppearance(dark.as_deref());
+                    let bg = NSColor::colorWithSRGBRed_green_blue_alpha(0.094, 0.094, 0.106, 1.0);
+                    ns_win.setBackgroundColor(Some(&bg));
+                }
             }
         });
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, win);
+        let _ = (app, win, light);
     }
+}
+
+fn apply_macos_dark_appearance(app: &AppHandle, win: &tauri::WebviewWindow) {
+    apply_macos_window_theme(app, win, false);
+}
+
+#[tauri::command]
+pub fn set_settings_window_theme(app: AppHandle, theme: String) {
+    if let Some(win) = app.get_webview_window("settings") {
+        let light = theme == "light";
+        let _ = win.set_theme(Some(if light {
+            tauri::Theme::Light
+        } else {
+            tauri::Theme::Dark
+        }));
+        apply_macos_window_theme(&app, &win, light);
+    }
+}
+
+fn set_main_always_on_top_temporarily(app: &AppHandle, enabled: bool) {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.set_always_on_top(enabled);
+    }
+}
+
+fn restore_main_always_on_top(app: &AppHandle) {
+    let cfg = load_config_internal(app);
+    set_main_always_on_top_temporarily(app, cfg.always_on_top);
+}
+
+#[tauri::command]
+pub fn sync_main_always_on_top(app: AppHandle, always_on_top: bool) {
+    let settings_open = app.get_webview_window("settings").is_some();
+    set_main_always_on_top_temporarily(&app, if settings_open { false } else { always_on_top });
 }
 
 #[tauri::command]
@@ -538,11 +975,18 @@ pub async fn close_settings_window(app: AppHandle) -> Result<(), String> {
         let _ = win.destroy();
     }
     OPENING_SETTINGS.store(false, Ordering::SeqCst);
+    restore_main_always_on_top(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
+    set_main_always_on_top_temporarily(&app, false);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_ignore_cursor_events(false);
+    }
+    let _ = app.emit("auto-hide-state", AutoHideStateEvent { hidden: false });
+
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.show();
         let _ = win.unminimize();
@@ -557,7 +1001,14 @@ pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    let title = if crate::is_korean_locale() {
+    let cfg = load_config_internal(&app);
+    let is_light = cfg.settings_theme == "light";
+    let use_ko = match cfg.locale.as_str() {
+        "ko" => true,
+        "en" => false,
+        _ => crate::is_korean_locale(),
+    };
+    let title = if use_ko {
         "독도 (Dock-do) 설정"
     } else {
         "Dock-do Settings"
@@ -570,17 +1021,34 @@ pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
     )
     .initialization_script("window.__DOCKDO_WINDOW__ = 'settings';")
     .title(title)
-    .theme(Some(tauri::Theme::Dark))
-    .inner_size(520.0, 680.0)
-    .min_inner_size(460.0, 540.0)
+    .theme(Some(if is_light {
+        tauri::Theme::Light
+    } else {
+        tauri::Theme::Dark
+    }))
+    .inner_size(1180.0, 820.0)
+    .min_inner_size(960.0, 680.0)
     .resizable(true)
     .center()
     .build();
 
     OPENING_SETTINGS.store(false, Ordering::SeqCst);
-    let win = build_res.map_err(|e| e.to_string())?;
+    let win = match build_res {
+        Ok(w) => w,
+        Err(e) => {
+            restore_main_always_on_top(&app);
+            return Err(e.to_string());
+        }
+    };
 
-    apply_macos_dark_appearance(&app, &win);
+    let app_handle = app.clone();
+    win.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            restore_main_always_on_top(&app_handle);
+        }
+    });
+
+    apply_macos_window_theme(&app, &win, is_light);
 
     let _ = win.set_focus();
     Ok(())
@@ -646,6 +1114,7 @@ pub fn get_pending_update(app: AppHandle) -> Option<UpdateInfo> {
 
 #[tauri::command]
 pub fn exit_app(app: AppHandle) {
+    crate::window_reserve::cleanup_on_exit(&app);
     for (_, w) in app.webview_windows() {
         let _ = w.destroy();
     }
@@ -693,6 +1162,127 @@ pub fn list_monitors(app: AppHandle) -> Vec<MonitorInfo> {
         .collect()
 }
 
+pub fn start_cursor_passthrough_watcher(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut ignoring = false;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(35));
+            let Some(win) = app.get_webview_window("main") else {
+                continue;
+            };
+            if !win.is_visible().unwrap_or(true) {
+                continue;
+            }
+            let st = match app.try_state::<DockRuntimeState>() {
+                Some(state) => match state.cursor_passthrough.lock() {
+                    Ok(g) => g.clone(),
+                    Err(_) => continue,
+                },
+                None => continue,
+            };
+
+            // If a context menu / internal drag / free resize is active, always capture cursor
+            if st.hold_capture {
+                if ignoring {
+                    ignoring = false;
+                    let _ = win.set_ignore_cursor_events(false);
+                }
+                continue;
+            }
+
+            // Skip if auto-hide currently has the dock hidden (auto-hide poller manages ignore_cursor)
+            let is_auto_hidden = app
+                .try_state::<DockRuntimeState>()
+                .and_then(|s| s.auto_hide.lock().ok().map(|g| g.enabled && g.is_hidden))
+                .unwrap_or(false);
+            if is_auto_hidden {
+                ignoring = true;
+                continue;
+            }
+
+            let Ok(cursor) = app.cursor_position() else {
+                continue;
+            };
+            let scale = win.scale_factor().unwrap_or(1.0);
+            let Ok(pos) = win.outer_position() else {
+                continue;
+            };
+            let Ok(size) = win.outer_size() else {
+                continue;
+            };
+
+            let cx = cursor.x / scale;
+            let cy = cursor.y / scale;
+            let wx = pos.x as f64 / scale;
+            let wy = pos.y as f64 / scale;
+            let ww = size.width as f64 / scale;
+            let wh = size.height as f64 / scale;
+
+            let vis_left = wx + st.pad_left - 4.0;
+            let vis_right = wx + ww - st.pad_right + 4.0;
+            let vis_top = wy + st.pad_top - 4.0;
+            let vis_bottom = wy + wh - st.pad_bottom + 4.0;
+
+            let inside_visible_dock =
+                cx >= vis_left && cx <= vis_right && cy >= vis_top && cy <= vis_bottom;
+
+            let should_ignore = !inside_visible_dock;
+            if should_ignore != ignoring {
+                ignoring = should_ignore;
+                let _ = win.set_ignore_cursor_events(ignoring);
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub fn update_cursor_passthrough(
+    app: AppHandle,
+    pad_top: f64,
+    pad_bottom: f64,
+    pad_left: f64,
+    pad_right: f64,
+    hold_capture: bool,
+) {
+    if let Some(state) = app.try_state::<DockRuntimeState>() {
+        if let Ok(mut guard) = state.cursor_passthrough.lock() {
+            guard.pad_top = pad_top;
+            guard.pad_bottom = pad_bottom;
+            guard.pad_left = pad_left;
+            guard.pad_right = pad_right;
+            guard.hold_capture = hold_capture;
+        }
+    }
+}
+
+pub fn start_monitor_watcher(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last_sig = String::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            let Some(win) = app.get_webview_window("main") else {
+                continue;
+            };
+            let monitors = win.available_monitors().unwrap_or_default();
+            let mut sig = String::new();
+            for (idx, m) in monitors.iter().enumerate() {
+                let id = make_monitor_id(m, idx);
+                let mp = m.position();
+                let ms = m.size();
+                let wa = m.work_area();
+                sig.push_str(&format!(
+                    "{id}|{},{},{},{}|{},{},{},{};",
+                    mp.x, mp.y, ms.width, ms.height, wa.position.x, wa.position.y, wa.size.width, wa.size.height
+                ));
+            }
+            if !last_sig.is_empty() && sig != last_sig {
+                let _ = app.emit("monitors-changed", ());
+            }
+            last_sig = sig;
+        }
+    });
+}
+
 #[tauri::command]
 pub fn update_dock_geometry(
     app: AppHandle,
@@ -730,6 +1320,16 @@ pub fn update_dock_geometry(
             mp.y as f64 / s,
             ms.width as f64 / s,
             ms.height as f64 / s,
+        )
+    };
+    let monitor_work_area = |m: &tauri::Monitor| -> (f64, f64, f64, f64) {
+        let s = m.scale_factor();
+        let wa = m.work_area();
+        (
+            wa.position.x as f64 / s,
+            wa.position.y as f64 / s,
+            wa.size.width as f64 / s,
+            wa.size.height as f64 / s,
         )
     };
 
@@ -810,14 +1410,19 @@ pub fn update_dock_geometry(
         return Ok(());
     }
 
-    // Docked modes (top / bottom / left / right) anchor cleanly on the selected monitor (or primary)
+    // Docked modes (top / bottom / left / right) anchor cleanly inside the work area
+    // (above the macOS Dock / Windows taskbar, below the menu bar) on the selected monitor (or primary)
     let (mon_x, mon_y, mon_w, mon_h) = selected_monitor
         .as_ref()
         .map(monitor_rect)
         .unwrap_or((0.0, 0.0, 1440.0, 900.0));
+    let (work_x, work_y, work_w, work_h) = selected_monitor
+        .as_ref()
+        .map(monitor_work_area)
+        .unwrap_or((mon_x, mon_y, mon_w, mon_h));
 
-    let clamped_w = width.min((mon_w - edge_offset * 2.0).max(120.0));
-    let clamped_h = height.min((mon_h - edge_offset * 2.0).max(90.0));
+    let clamped_w = width.min((work_w - edge_offset * 2.0).max(120.0));
+    let clamped_h = height.min((work_h - edge_offset * 2.0).max(90.0));
 
     let _ = win.set_size(LogicalSize::new(clamped_w, clamped_h));
 
@@ -831,24 +1436,64 @@ pub fn update_dock_geometry(
 
     let (x, y) = match position_mode.as_str() {
         "top" => (
-            calc_axis(mon_x, mon_w, clamped_w, &alignment),
-            mon_y + edge_offset + 28.0,
+            calc_axis(work_x, work_w, clamped_w, &alignment),
+            work_y + edge_offset,
         ),
         "left" => (
-            mon_x + edge_offset,
-            calc_axis(mon_y, mon_h, clamped_h, &alignment),
+            work_x + edge_offset,
+            calc_axis(work_y, work_h, clamped_h, &alignment),
         ),
         "right" => (
-            mon_x + mon_w - clamped_w - edge_offset,
-            calc_axis(mon_y, mon_h, clamped_h, &alignment),
+            work_x + work_w - clamped_w - edge_offset,
+            calc_axis(work_y, work_h, clamped_h, &alignment),
         ),
         _ => (
-            calc_axis(mon_x, mon_w, clamped_w, &alignment),
-            mon_y + mon_h - clamped_h - edge_offset,
+            calc_axis(work_x, work_w, clamped_w, &alignment),
+            work_y + work_h - clamped_h - edge_offset,
         ),
     };
 
     let _ = win.set_position(LogicalPosition::new(x, y));
+    if let Some(state) = app.try_state::<DockRuntimeState>() {
+        if let Ok(mut guard) = state.auto_hide.lock() {
+            guard.position_mode = position_mode.clone();
+            guard.mon_x = mon_x;
+            guard.mon_y = mon_y;
+            guard.mon_w = mon_w;
+            guard.mon_h = mon_h;
+            guard.win_x = x;
+            guard.win_y = y;
+            guard.win_w = clamped_w;
+            guard.win_h = clamped_h;
+        }
+    }
+    let cfg = load_config_internal(&app);
+    let (pad_top, pad_bottom, pad_left, pad_right) = match position_mode.as_str() {
+        "top" => (4.0, 38.0, 4.0, 4.0),
+        "left" => (4.0, 4.0, 4.0, 124.0),
+        "right" => (4.0, 4.0, 124.0, 4.0),
+        _ => (38.0, 4.0, 4.0, 4.0),
+    };
+    crate::window_reserve::update_reserve_state(
+        &app,
+        crate::window_reserve::ReserveParams {
+            enabled: cfg.reserve_screen_area && cfg.always_on_top,
+            position_mode: position_mode.clone(),
+            gap: cfg.reserve_gap,
+            pad_top,
+            pad_bottom,
+            pad_left,
+            pad_right,
+            work_x,
+            work_y,
+            work_w,
+            work_h,
+            win_x: x,
+            win_y: y,
+            win_w: clamped_w,
+            win_h: clamped_h,
+        },
+    );
     if restore_floating_pos {
         let _ = win.show();
     }
@@ -873,15 +1518,14 @@ pub fn move_dock_to_monitor(
     let clamped_h = win_size.height as f64 / win_scale;
 
     let monitors = win.available_monitors().unwrap_or_default();
-    let monitor_rect = |m: &tauri::Monitor| -> (f64, f64, f64, f64) {
+    let monitor_work_area = |m: &tauri::Monitor| -> (f64, f64, f64, f64) {
         let s = m.scale_factor();
-        let mp = m.position();
-        let ms = m.size();
+        let wa = m.work_area();
         (
-            mp.x as f64 / s,
-            mp.y as f64 / s,
-            ms.width as f64 / s,
-            ms.height as f64 / s,
+            wa.position.x as f64 / s,
+            wa.position.y as f64 / s,
+            wa.size.width as f64 / s,
+            wa.size.height as f64 / s,
         )
     };
 
@@ -893,9 +1537,9 @@ pub fn move_dock_to_monitor(
         .or_else(|| win.primary_monitor().ok().flatten())
         .or_else(|| monitors.first().cloned());
 
-    let (mon_x, mon_y, mon_w, mon_h) = selected
+    let (work_x, work_y, work_w, work_h) = selected
         .as_ref()
-        .map(monitor_rect)
+        .map(monitor_work_area)
         .unwrap_or((0.0, 0.0, 1440.0, 900.0));
 
     let calc_axis = |origin: f64, span: f64, item: f64, align: &str| -> f64 {
@@ -908,24 +1552,24 @@ pub fn move_dock_to_monitor(
 
     let (x, y) = match position_mode.as_str() {
         "floating" => (
-            mon_x + (mon_w - clamped_w) / 2.0,
-            mon_y + (mon_h - clamped_h) / 2.0,
+            work_x + (work_w - clamped_w) / 2.0,
+            work_y + (work_h - clamped_h) / 2.0,
         ),
         "top" => (
-            calc_axis(mon_x, mon_w, clamped_w, &alignment),
-            mon_y + edge_offset + 28.0,
+            calc_axis(work_x, work_w, clamped_w, &alignment),
+            work_y + edge_offset,
         ),
         "left" => (
-            mon_x + edge_offset,
-            calc_axis(mon_y, mon_h, clamped_h, &alignment),
+            work_x + edge_offset,
+            calc_axis(work_y, work_h, clamped_h, &alignment),
         ),
         "right" => (
-            mon_x + mon_w - clamped_w - edge_offset,
-            calc_axis(mon_y, mon_h, clamped_h, &alignment),
+            work_x + work_w - clamped_w - edge_offset,
+            calc_axis(work_y, work_h, clamped_h, &alignment),
         ),
         _ => (
-            calc_axis(mon_x, mon_w, clamped_w, &alignment),
-            mon_y + mon_h - clamped_h - edge_offset,
+            calc_axis(work_x, work_w, clamped_w, &alignment),
+            work_y + work_h - clamped_h - edge_offset,
         ),
     };
 
