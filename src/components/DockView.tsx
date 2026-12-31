@@ -39,6 +39,9 @@ interface ContextMenuState {
 const TOOLTIP_MARGIN_V = 38;
 const TOOLTIP_MARGIN_H = 124;
 const EDGE_PAD = 4;
+const MENU_W = 160;
+const MENU_H = 152;
+const MENU_MARGIN = 6;
 const LONG_PRESS_MS = 250;
 const IS_MAC =
   typeof navigator !== "undefined" &&
@@ -601,9 +604,29 @@ export function DockView() {
       }
     }
 
-    // Reserve extra space if context menu is open
-    const ctxW = contextMenu ? 190 : 0;
-    const ctxH = contextMenu ? 170 : 0;
+    // Reserve extra space if context menu is open so it never clips or shifts the dock
+    const basePadTop = padTop;
+    const basePadLeft = padLeft;
+    if (contextMenu) {
+      if (config.positionMode === "top") {
+        padBottom = Math.max(padBottom, MENU_H + MENU_MARGIN * 2);
+      } else if (config.positionMode === "bottom") {
+        padTop = Math.max(padTop, MENU_H + MENU_MARGIN * 2);
+      } else if (config.positionMode === "left") {
+        padRight = Math.max(padRight, MENU_W + MENU_MARGIN * 2);
+      } else if (config.positionMode === "right") {
+        padLeft = Math.max(padLeft, MENU_W + MENU_MARGIN * 2);
+      }
+    }
+
+    const baseWinW = dockW + padLeft + padRight;
+    const baseWinH = dockH + padTop + padBottom;
+    const winW = contextMenu
+      ? Math.max(baseWinW, MENU_W + MENU_MARGIN * 2)
+      : baseWinW;
+    const winH = contextMenu
+      ? Math.max(baseWinH, MENU_H + MENU_MARGIN * 2)
+      : baseWinH;
 
     return {
       dockW,
@@ -612,10 +635,39 @@ export function DockView() {
       padBottom,
       padLeft,
       padRight,
-      winW: Math.max(dockW + padLeft + padRight, ctxW),
-      winH: Math.max(dockH + padTop + padBottom, ctxH),
+      menuOffsetX: padLeft - basePadLeft,
+      menuOffsetY: padTop - basePadTop,
+      winW,
+      winH,
     };
   }, [config, isVertical, isFreeWindow, contextMenu]);
+
+  const contextMenuPos = useMemo(() => {
+    if (!contextMenu) return null;
+    const anchorX = contextMenu.x + layoutMetrics.menuOffsetX;
+    const anchorY = contextMenu.y + layoutMetrics.menuOffsetY;
+
+    let rawLeft = anchorX;
+    let rawTop = anchorY;
+
+    if (config.positionMode === "top") {
+      rawTop = anchorY;
+    } else if (config.positionMode === "bottom") {
+      rawTop = anchorY - MENU_H;
+    } else if (config.positionMode === "left") {
+      rawLeft = anchorX;
+    } else if (config.positionMode === "right") {
+      rawLeft = anchorX - MENU_W;
+    }
+
+    const maxLeft = Math.max(MENU_MARGIN, layoutMetrics.winW - MENU_W - MENU_MARGIN);
+    const maxTop = Math.max(MENU_MARGIN, layoutMetrics.winH - MENU_H - MENU_MARGIN);
+
+    return {
+      left: Math.max(MENU_MARGIN, Math.min(rawLeft, maxLeft)),
+      top: Math.max(MENU_MARGIN, Math.min(rawTop, maxTop)),
+    };
+  }, [contextMenu, config.positionMode, layoutMetrics]);
 
   useEffect(() => {
     if (!loaded || isResizingFree) return;
@@ -1346,8 +1398,8 @@ export function DockView() {
                 if (internalDragAppId) return;
                 setContextMenu({
                   app,
-                  x: Math.min(e.clientX, layoutMetrics.winW - 165),
-                  y: Math.min(e.clientY, layoutMetrics.winH - 155),
+                  x: e.clientX,
+                  y: e.clientY,
                 });
               }}
               className={`relative flex items-center justify-center shrink-0 select-none ${
@@ -1626,12 +1678,12 @@ export function DockView() {
       </div>
 
       {/* Right-click Context Menu */}
-      {contextMenu && (
+      {contextMenu && contextMenuPos && (
         <div
           data-no-drag="true"
           onClick={(e) => e.stopPropagation()}
           className="fixed z-50 w-40 py-1 rounded-xl bg-zinc-900/95 border border-white/15 shadow-2xl text-xs text-zinc-100 backdrop-blur-md"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
+          style={{ left: contextMenuPos.left, top: contextMenuPos.top }}
         >
           <button
             type="button"
