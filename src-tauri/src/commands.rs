@@ -538,6 +538,10 @@ pub fn set_auto_hide_state(
         if let Some(win) = app.get_webview_window("main") {
             let _ = win.set_ignore_cursor_events(false);
         }
+        let settings_open = app.get_webview_window("settings").is_some();
+        if !settings_open {
+            restore_main_always_on_top(&app);
+        }
         let _ = app.emit("auto-hide-state", AutoHideStateEvent { hidden: false });
         return Ok(());
     }
@@ -546,10 +550,47 @@ pub fn set_auto_hide_state(
     Ok(())
 }
 
+fn set_auto_hide_on_top(app: &AppHandle, on_top: bool) {
+    let settings_open = app.get_webview_window("settings").is_some();
+    let effective = on_top && !settings_open;
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        let win_clone = win.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = win_clone.set_always_on_top(effective);
+            if effective {
+                use objc2_app_kit::NSWindow;
+                if let Ok(ptr) = win_clone.ns_window() {
+                    let ns_win = unsafe { &*(ptr as *const NSWindow) };
+                    ns_win.orderFrontRegardless();
+                }
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = win.set_always_on_top(effective);
+    }
+}
+
 #[tauri::command]
 pub fn set_dock_ignore_cursor(app: AppHandle, ignore: bool) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_ignore_cursor_events(ignore);
+    }
+    if ignore {
+        let is_auto_hidden = app
+            .try_state::<DockRuntimeState>()
+            .and_then(|s| s.auto_hide.lock().ok().map(|g| g.enabled && g.is_hidden))
+            .unwrap_or(false);
+        if is_auto_hidden {
+            set_auto_hide_on_top(&app, false);
+        }
     }
 }
 
@@ -656,6 +697,9 @@ fn ensure_auto_hide_poller(app: AppHandle) {
                     if let Some(win) = app.get_webview_window("main") {
                         let _ = win.set_ignore_cursor_events(false);
                     }
+                    if app.get_webview_window("settings").is_none() {
+                        restore_main_always_on_top(&app);
+                    }
                     let _ = app.emit("auto-hide-state", AutoHideStateEvent { hidden: false });
                 }
                 break;
@@ -673,6 +717,7 @@ fn ensure_auto_hide_poller(app: AppHandle) {
                     if let Some(win) = app.get_webview_window("main") {
                         let _ = win.set_ignore_cursor_events(false);
                     }
+                    set_auto_hide_on_top(&app, true);
                     let _ = app.emit("auto-hide-state", AutoHideStateEvent { hidden: false });
                 }
                 continue;
@@ -748,6 +793,7 @@ fn ensure_auto_hide_poller(app: AppHandle) {
                         }
                     }
                     let _ = win.set_ignore_cursor_events(false);
+                    set_auto_hide_on_top(&app, true);
                     let _ = app.emit("auto-hide-state", AutoHideStateEvent { hidden: false });
                 }
             } else if in_visible {
